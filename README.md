@@ -41,7 +41,7 @@ and `skip-decompress: true` to keep the ZIP from being extracted.
 When several calls in one run upload, such as a matrix,
 give each its own `build-artifact-name`.
 
-## `node-npm-cd.yml`
+## `sematic-release.yml`
 
 Creates a GitHub release from the exact `main` commit that triggered the caller.
 Call it from a scheduled or manually dispatched workflow;
@@ -120,7 +120,7 @@ permissions:
 jobs:
   release:
     # Replace <full-commit-sha> with the commit of a released workflow version.
-    uses: valomedia/github-workflows/.github/workflows/node-npm-cd.yml@<full-commit-sha>
+    uses: valomedia/github-workflows/.github/workflows/sematic-release.yml@<full-commit-sha>
     with:
       ci-workflow: ci.yml
       build-artifact-path: dist

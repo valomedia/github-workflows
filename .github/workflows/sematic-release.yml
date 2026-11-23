@@ -1,4 +1,4 @@
-name: Node/npm CD
+name: Semantic release
 
 on:
   workflow_call:
