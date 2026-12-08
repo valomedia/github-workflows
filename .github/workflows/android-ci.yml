@@ -8,7 +8,7 @@ on:
         required: false
         type: string
         # renovate: datasource=github-runners depName=ubuntu versioning=docker
-        default: ubuntu-24.04
+        default: ubuntu-26.04
       java-version:
         description: Java version used for Gradle and Android builds.
         required: false
