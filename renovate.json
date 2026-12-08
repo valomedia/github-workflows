@@ -28,6 +28,13 @@
       "description": "package.json holds only the release tooling, which callers never run, so its updates release nothing.",
       "matchManagers": ["npm"],
       "semanticCommitType": "build"
+    },
+    {
+      "description": "Treat major dependency updates as breaking changes.",
+      "matchUpdateTypes": ["major"],
+      "matchManagers": ["github-actions", "custom.regex"],
+      "commitMessagePrefix": "chore(deps)!:",
+      "commitBody": "BREAKING CHANGE: upgrade dependencies to new major versions."
     }
   ]
 }
