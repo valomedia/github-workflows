@@ -18,7 +18,7 @@ on:
         required: false
         type: string
         # renovate: datasource=node-version depName=node versioning=node
-        default: '22'
+        default: '26'
       build-command:
         description: Command that creates the deployable artifact.
         required: false
