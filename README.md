@@ -215,3 +215,17 @@ except root `.ht*` files such as `.htaccess`.
 | `concurrency-cancel-in-progress` | Whether joining cancels the release it supersedes | `false`, so releases queue |
 
 Pass `SFTP_PASSWORD` or `SFTP_PRIVATE_KEY` as a secret to authenticate.
+
+## Repository development
+
+The repository's `ci.yml` runs the release script regression tests
+on every pull request and push to `main`.
+To run the same checks locally, use Node 24 with Git, Bash, `zip`, `unzip`, and `tar` available:
+
+```sh
+npm ci --include=dev --ignore-scripts
+node --test actions/node-npm-cd/release.test.mts
+```
+
+The tests mock GitHub calls and use temporary local Git repositories;
+no releases are published.
