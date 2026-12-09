@@ -69,6 +69,21 @@ function publishedRelease() {
 }
 
 /**
+ * Restore environment variables in place after a test.
+ * Replacing process.env detaches it from the native environment inherited by
+ * child processes on Node 24, which can bypass later Git/GitHub command mocks.
+ */
+function preserveEnvironment(t: TestContext): void {
+  const originalEnv = { ...process.env };
+  t.after(function () {
+    for (const name of Object.keys(process.env)) {
+      if (!(name in originalEnv)) delete process.env[name];
+    }
+    Object.assign(process.env, originalEnv);
+  });
+}
+
+/**
  * Add a main-branch Git repository, archive placeholders, and a fake gh command.
  * Temporarily replace process cwd and environment, restoring both after the test;
  * tests using this fixture must not run concurrently within one process.
@@ -96,10 +111,9 @@ case "$2" in
   *) exit 2 ;;
 esac
 `, { mode: 0o755 });
-  const originalEnv = { ...process.env };
+  preserveEnvironment(t);
   const originalDirectory = process.cwd();
   t.after(function () {
-    process.env = originalEnv;
     process.chdir(originalDirectory);
   });
   Object.assign(process.env, {
@@ -395,8 +409,7 @@ test('release refuses a changed checkout, advanced main, and API errors', functi
   mkdirSync(bin);
   writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "$MOCK_HEAD"\n', { mode: 0o755 });
   writeFileSync(join(bin, 'gh'), '#!/bin/sh\nprintf "%s\\n" "$MOCK_REMOTE"\nexit "${MOCK_STATUS:-0}"\n', { mode: 0o755 });
-  const originalEnv = { ...process.env };
-  t.after(function () { process.env = originalEnv; });
+  preserveEnvironment(t);
   process.env.PATH = `${bin}:${process.env.PATH}`;
   process.env.MOCK_HEAD = 'verified';
   process.env.MOCK_REMOTE = 'verified';
