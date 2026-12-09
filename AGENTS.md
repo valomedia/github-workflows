@@ -31,7 +31,7 @@ A one-line step is not worth a checkout; a real script or action is.
 `package.json` lists the release tooling, and `package-lock.json` pins it.
 `sematic-release.yml` also installs that tooling for callers,
 using its own Node runtime and an isolated release configuration.
-After `npm ci --include=dev --ignore-scripts`, run `node --test actions/sematic-release/release.test.mts`
+After `npm ci --include=dev --ignore-scripts`, run `npm run test`
 with Node 24, Git, Bash, `zip`, `unzip`, and `tar` available.
 `ci.yml` runs these tests on pull requests and pushes to `main`.
 These tests do not publish releases or contact GitHub.

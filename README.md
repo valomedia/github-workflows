@@ -224,7 +224,7 @@ To run the same checks locally, use Node 24 with Git, Bash, `zip`, `unzip`, and 
 
 ```sh
 npm ci --include=dev --ignore-scripts
-node --test actions/sematic-release/release.test.mts
+npm run test
 ```
 
 The tests mock GitHub calls and use temporary local Git repositories;
