@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  tests:
+  unit-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 

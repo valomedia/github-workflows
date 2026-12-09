@@ -218,7 +218,7 @@ Pass `SFTP_PASSWORD` or `SFTP_PRIVATE_KEY` as a secret to authenticate.
 
 ## Repository development
 
-The repository's `ci.yml` runs the release script regression tests
+The repository's `ci.yml` runs the release script regression tests in its `unit-tests` job
 on every pull request and push to `main`.
 To run the same checks locally, use Node 24 with Git, Bash, `zip`, `unzip`, and `tar` available:
 
