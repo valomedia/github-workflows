@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#
+# Copyright (c) 2026.
+# valo.media GmbH
+# All rights reserved.
+#
 
 # Stage release output in two phases, called from the caller's repository root.
 # Both phases require GITHUB_WORKSPACE for source validation.

@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026.
+ * valo.media GmbH
+ * All rights reserved.
+ */
+
 /**
  * Offline release regression tests, run with node --test on Node 24.
  * Require Git, Bash, zip, unzip, and tar;

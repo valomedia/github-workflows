@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) 2026.
+ * valo.media GmbH
+ * All rights reserved.
+ */
+
 /**
  * Publish GitHub-only releases using this workflow's locked tooling,
  * independently of the caller's semantic-release configuration.
