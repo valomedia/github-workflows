@@ -69,7 +69,7 @@ An E2E failure prevents the build and release.
 | `concurrency-group` | Group this call joins; empty derives one | This workflow and `main` |
 
 Both path inputs select directories inside the caller's repository, not its root,
-Git metadata, or the reserved `.node-npm-cd-tools` checkout.
+Git metadata, or the reserved `.sematic-release-tools` checkout.
 A configured directory that does not exist fails the release.
 Each release has two assets, `<repository>-<version>.zip` and `<repository>-<version>.tar.gz`,
 for example `froobnicator-1.2.3.zip` and `froobnicator-1.2.3.tar.gz`.
@@ -224,7 +224,7 @@ To run the same checks locally, use Node 24 with Git, Bash, `zip`, `unzip`, and 
 
 ```sh
 npm ci --include=dev --ignore-scripts
-node --test actions/node-npm-cd/release.test.mts
+node --test actions/sematic-release/release.test.mts
 ```
 
 The tests mock GitHub calls and use temporary local Git repositories;

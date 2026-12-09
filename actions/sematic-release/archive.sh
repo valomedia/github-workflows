@@ -19,7 +19,7 @@ validate_directory() {
   local directory workspace
   directory="$(realpath -e -- "$1")"
   workspace="$(realpath -e -- "$GITHUB_WORKSPACE")"
-  if [[ ! -d "$directory" || "$directory" != "$workspace/"* || "$directory" == "$workspace/.node-npm-cd-tools" || "$directory" == "$workspace/.node-npm-cd-tools/"* ]]; then
+  if [[ ! -d "$directory" || "$directory" != "$workspace/"* || "$directory" == "$workspace/.sematic-release-tools" || "$directory" == "$workspace/.sematic-release-tools/"* ]]; then
     echo '::error::Archive sources must be directories inside the caller repository, not its root or workflow tools.' >&2
     exit 1
   fi
@@ -32,7 +32,7 @@ validate_directory() {
 
 case "${1:-}" in
   screenshots)
-    release_files="$(mktemp -d "$RUNNER_TEMP/node-npm-cd.XXXXXX")"
+    release_files="$(mktemp -d "$RUNNER_TEMP/sematic-release.XXXXXX")"
     mkdir "$release_files/payload"
     if [[ -n "$SCREENSHOTS_PATH" ]]; then
       directory="$(validate_directory "$SCREENSHOTS_PATH")"

@@ -56,7 +56,7 @@ export function releaseOptions(repository: string, serverUrl: string, releaseFil
 export function createReleaseDirectory(workspace: string): string {
   // A nearer config prevents the caller's release settings/plugins from enabling npm publication.
   // Keep this directory inside the checkout so Git still discovers the caller's repository.
-  const directory = mkdtempSync(join(workspace, '.node-npm-cd-release-'));
+  const directory = mkdtempSync(join(workspace, '.sematic-release-config-'));
   writeFileSync(join(directory, '.releaserc.json'), '{}\n');
   return directory;
 }

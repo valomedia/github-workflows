@@ -51,7 +51,7 @@ permissions:
 
 concurrency:
   # Do not use the caller's workflow name or cancel a release during publication.
-  group: ${{ inputs.concurrency-group || 'node-npm-cd-main' }}
+  group: ${{ inputs.concurrency-group || 'sematic-release-main' }}
   cancel-in-progress: false
 
 jobs:
@@ -62,7 +62,7 @@ jobs:
       run:
         shell: bash
     env:
-      WORKFLOW_TOOLS: ${{ github.workspace }}/.node-npm-cd-tools
+      WORKFLOW_TOOLS: ${{ github.workspace }}/.sematic-release-tools
 
     steps:
       - name: Validate release invocation
@@ -112,7 +112,7 @@ jobs:
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
-          path: .node-npm-cd-tools
+          path: .sematic-release-tools
           persist-credentials: false
 
       - name: Set up build Node.js
@@ -136,7 +136,7 @@ jobs:
         id: release-files
         env:
           SCREENSHOTS_PATH: ${{ inputs.e2e-screenshots-path }}
-        run: bash "$WORKFLOW_TOOLS/actions/node-npm-cd/archive.sh" screenshots
+        run: bash "$WORKFLOW_TOOLS/actions/sematic-release/archive.sh" screenshots
 
       - name: Build
         run: ${{ inputs.build-command }}
@@ -145,7 +145,7 @@ jobs:
         env:
           BUILD_ARTIFACT_PATH: ${{ inputs.build-artifact-path }}
           RELEASE_FILES: ${{ steps.release-files.outputs.directory }}
-        run: bash "$WORKFLOW_TOOLS/actions/node-npm-cd/archive.sh" build
+        run: bash "$WORKFLOW_TOOLS/actions/sematic-release/archive.sh" build
 
       # Release tooling has its own runtime and lockfile, independent of the caller's build.
       - name: Set up release Node.js
@@ -160,4 +160,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_FILES: ${{ steps.release-files.outputs.directory }}
-        run: node "$WORKFLOW_TOOLS/actions/node-npm-cd/release.mts"
+        run: node "$WORKFLOW_TOOLS/actions/sematic-release/release.mts"

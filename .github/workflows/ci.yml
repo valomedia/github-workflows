@@ -34,4 +34,4 @@ jobs:
         run: npm ci --include=dev --ignore-scripts
 
       - name: Test release scripts
-        run: node --test actions/node-npm-cd/release.test.mts
+        run: node --test actions/sematic-release/release.test.mts

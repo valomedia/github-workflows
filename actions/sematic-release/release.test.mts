@@ -34,7 +34,7 @@ interface Fixture {
  * Register cleanup with the test so temporary files are removed on failure too.
  */
 function fixture(t: TestContext): Fixture {
-  const root = mkdtempSync(join(tmpdir(), 'node-npm-cd-test-'));
+  const root = mkdtempSync(join(tmpdir(), 'sematic-release-test-'));
   t.after(function () { rmSync(root, { recursive: true, force: true }); });
   const workspace = join(root, 'project');
   const runnerTemp = join(root, 'temp');
@@ -180,10 +180,11 @@ test('screenshots survive a build that removes their original directory', functi
 test('unsafe or missing archive sources fail instead of publishing the repository', function (t) {
   const f = fixture(t);
   mkdirSync(join(f.workspace, '.git'));
-  file(f.workspace, '.node-npm-cd-tools/package.json');
+  file(f.workspace, '.sematic-release-tools/package.json');
+  file(f.workspace, '.sematic-release-tools/nested/tool.mts');
   file(f.workspace, 'nested/.git/config');
   symlinkSync(f.root, join(f.workspace, 'outside-link'));
-  for (const path of ['', '.', '..', 'missing', '.git', 'nested', '.node-npm-cd-tools', 'outside-link']) {
+  for (const path of ['', '.', '..', 'missing', '.git', 'nested', '.sematic-release-tools', '.sematic-release-tools/nested', 'outside-link']) {
     const directory = f.snapshot();
     const result = f.archive('build', { BUILD_ARTIFACT_PATH: path, RELEASE_FILES: directory });
     assert.notEqual(result.status, 0, `Accepted unsafe source ${JSON.stringify(path)}`);
