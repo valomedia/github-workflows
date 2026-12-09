@@ -32,13 +32,13 @@ validate_directory() {
 
 case "${1:-}" in
   screenshots)
-    release_files="$(mktemp -d "$RUNNER_TEMP/sematic-release.XXXXXX")"
-    mkdir "$release_files/payload"
+    staging_directory="$(mktemp -d "$RUNNER_TEMP/sematic-release.XXXXXX")"
+    mkdir "$staging_directory/payload"
     if [[ -n "$SCREENSHOTS_PATH" ]]; then
       directory="$(validate_directory "$SCREENSHOTS_PATH")"
-      cp -a -- "$directory" "$release_files/payload/screenshots"
+      cp -a -- "$directory" "$staging_directory/payload/screenshots"
     fi
-    printf 'directory=%s\n' "$release_files" >> "$GITHUB_OUTPUT"
+    printf 'directory=%s\n' "$staging_directory" >> "$GITHUB_OUTPUT"
     ;;
   build)
     directory="$(validate_directory "$BUILD_ARTIFACT_PATH")"
