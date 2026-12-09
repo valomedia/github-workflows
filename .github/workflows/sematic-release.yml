@@ -9,7 +9,7 @@ on:
         type: string
         default: ci.yml
       node-version:
-        description: Node.js version used for E2E tests and the build.
+        description: Node.js version used for release tests and the build.
         required: false
         type: string
         # renovate: datasource=node-version depName=node versioning=node
@@ -24,18 +24,18 @@ on:
         required: false
         type: string
         default: dist
-      e2e-test-command:
-        description: E2E test command. Set to an empty string to skip E2E tests.
+      release-test-command:
+        description: Release test command. Set to an empty string to skip release tests.
         required: false
         type: string
         default: ''
-      e2e-install-command:
-        description: Optional install before E2E tests, such as Playwright browser installation.
+      release-install-command:
+        description: Optional install before release tests, such as Playwright browser installation.
         required: false
         type: string
         default: ''
-      e2e-screenshots-path:
-        description: Optional directory of E2E screenshots to include in both release archives. Requires e2e-test-command.
+      release-screenshots-path:
+        description: Optional directory of release test screenshots to include in both release archives. Requires release-test-command.
         required: false
         type: string
         default: ''
@@ -68,8 +68,8 @@ jobs:
       - name: Validate release invocation
         env:
           BUILD_COMMAND: ${{ inputs.build-command }}
-          E2E_COMMAND: ${{ inputs.e2e-test-command }}
-          SCREENSHOTS_PATH: ${{ inputs.e2e-screenshots-path }}
+          RELEASE_TEST_COMMAND: ${{ inputs.release-test-command }}
+          SCREENSHOTS_PATH: ${{ inputs.release-screenshots-path }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" != refs/heads/main || ( "$GITHUB_EVENT_NAME" != schedule && "$GITHUB_EVENT_NAME" != workflow_dispatch ) ]]; then
@@ -80,8 +80,8 @@ jobs:
             echo '::error::build-command must not be empty.'
             exit 1
           fi
-          if [[ -n "$SCREENSHOTS_PATH" && -z "$E2E_COMMAND" ]]; then
-            echo '::error::e2e-screenshots-path requires e2e-test-command.'
+          if [[ -n "$SCREENSHOTS_PATH" && -z "$RELEASE_TEST_COMMAND" ]]; then
+            echo '::error::release-screenshots-path requires release-test-command.'
             exit 1
           fi
 
@@ -124,18 +124,18 @@ jobs:
       - name: Install dependencies
         run: npm ci --include=dev
 
-      - name: Install E2E dependencies
-        if: ${{ inputs.e2e-test-command != '' && inputs.e2e-install-command != '' }}
-        run: ${{ inputs.e2e-install-command }}
+      - name: Install release test dependencies
+        if: ${{ inputs.release-test-command != '' && inputs.release-install-command != '' }}
+        run: ${{ inputs.release-install-command }}
 
-      - name: E2E tests
-        if: ${{ inputs.e2e-test-command != '' }}
-        run: ${{ inputs.e2e-test-command }}
+      - name: Release tests
+        if: ${{ inputs.release-test-command != '' }}
+        run: ${{ inputs.release-test-command }}
 
       - name: Preserve screenshots before the build
         id: release-files
         env:
-          SCREENSHOTS_PATH: ${{ inputs.e2e-screenshots-path }}
+          SCREENSHOTS_PATH: ${{ inputs.release-screenshots-path }}
         run: bash "$WORKFLOW_TOOLS/actions/sematic-release/archive.sh" screenshots
 
       - name: Build
