@@ -1,3 +1,8 @@
+/**
+ * Offline release regression tests, run with node --test on Node 24.
+ * Require Git, Bash, zip, unzip, and tar;
+ * GitHub calls are mocked and Git remotes stay in temporary directories.
+ */
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -18,6 +23,10 @@ interface Fixture {
   snapshot(screenshots?: string): string;
 }
 
+/**
+ * Create an isolated caller workspace and runner output for archive tests.
+ * Register cleanup with the test so temporary files are removed on failure too.
+ */
 function fixture(t: TestContext): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'node-npm-cd-test-'));
   t.after(function () { rmSync(root, { recursive: true, force: true }); });
@@ -39,12 +48,14 @@ function fixture(t: TestContext): Fixture {
   return { root, workspace, archive, snapshot };
 }
 
+/** Write a fixture file, creating any missing parent directories. */
 function file(directory: string, path: string, contents = path): void {
   const target = join(directory, path);
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, contents);
 }
 
+/** Return a complete baseline release that failure tests can selectively corrupt. */
 function publishedRelease() {
   return {
     tag_name: 'v1.0.0',
@@ -57,6 +68,11 @@ function publishedRelease() {
   };
 }
 
+/**
+ * Add a main-branch Git repository, archive placeholders, and a fake gh command.
+ * Temporarily replace process cwd and environment, restoring both after the test;
+ * tests using this fixture must not run concurrently within one process.
+ */
 function releaseFixture(t: TestContext) {
   const f = fixture(t);
   function git(...args: string[]): string {
@@ -101,6 +117,7 @@ esac
   return { ...f, git };
 }
 
+/** Normalize ZIP and tar listings for order-independent payload comparisons. */
 function archiveEntries(command: string, args: string[]): string[] {
   return execFileSync(command, args, { encoding: 'utf8' }).trim().split('\n')
     .map(function (entry) { return entry.replace(/^\.\//, ''); })

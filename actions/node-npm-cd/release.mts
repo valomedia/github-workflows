@@ -1,3 +1,8 @@
+/**
+ * Publish GitHub-only releases using this workflow's locked tooling,
+ * independently of the caller's semantic-release configuration.
+ * Run with Node 24 after the workflow has verified CI and created both archives.
+ */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -7,6 +12,11 @@ import semanticRelease, { type AnalyzeCommitsContext, type LastRelease, type Opt
 
 const require = createRequire(import.meta.url);
 
+/**
+ * Build the fixed main-branch release configuration for an owner/repository pair.
+ * Require build.zip and build.tar.gz in releaseFiles before any tag is created;
+ * the GitHub plugin names them using the repository and computed release version.
+ */
 export function releaseOptions(repository: string, serverUrl: string, releaseFiles: string): Options {
   const repositoryName = repository.split('/')[1];
   const assets = ['zip', 'tar.gz'].map(function (extension) {
@@ -32,6 +42,11 @@ export function releaseOptions(repository: string, serverUrl: string, releaseFil
   };
 }
 
+/**
+ * Create a temporary working directory with an empty release configuration.
+ * The caller must remove it after use and run semantic-release from inside it
+ * to isolate both release settings and cosmiconfig meta-configuration.
+ */
 export function createReleaseDirectory(workspace: string): string {
   // A nearer config prevents the caller's release settings/plugins from enabling npm publication.
   // Keep this directory inside the checkout so Git still discovers the caller's repository.
@@ -40,6 +55,11 @@ export function createReleaseDirectory(workspace: string): string {
   return directory;
 }
 
+/**
+ * Require both the checkout and remote main to still match the CI-verified SHA.
+ * Throw on either mismatch or a failed Git/GitHub lookup;
+ * gh uses the workflow's authenticated environment.
+ */
 export function assertReleaseCommit(workspace: string, sha: string): void {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: workspace, encoding: 'utf8' }).trim();
   if (head !== sha) {
@@ -54,6 +74,12 @@ export function assertReleaseCommit(workspace: string, sha: string): void {
   }
 }
 
+/**
+ * Verify the selected baseline tag has a stable GitHub release with both assets.
+ * An absent baseline is valid for a repository with no previous release.
+ * An incomplete or inaccessible release throws with manual recovery guidance
+ * instead of accepting a retry after tagging as a successful no-op.
+ */
 export function assertPublishedRelease(workspace: string, repository: string, lastRelease: Partial<LastRelease>): void {
   const { gitTag, version } = lastRelease;
   if (!gitTag) return;
@@ -93,6 +119,14 @@ export function assertPublishedRelease(workspace: string, repository: string, la
   }
 }
 
+/**
+ * Release the commit identified by GITHUB_WORKSPACE, GITHUB_SHA,
+ * GITHUB_REPOSITORY, and GITHUB_SERVER_URL using the archives in RELEASE_FILES.
+ * GitHub tooling also requires the workflow's authentication environment.
+ * Revalidate the commit and previous publication before accepting a no-op,
+ * and always restore cwd and remove the isolated configuration on exit.
+ * The injectable semantic-release runner supports offline regression tests.
+ */
 export async function release(runSemanticRelease: typeof semanticRelease = semanticRelease): Promise<void> {
   const { GITHUB_WORKSPACE, GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_SERVER_URL, RELEASE_FILES } = process.env;
   if (!GITHUB_WORKSPACE || !GITHUB_SHA || !GITHUB_REPOSITORY || !GITHUB_SERVER_URL || !RELEASE_FILES) {

@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
+
+# Stage release output in two phases, called from the caller's repository root.
+# Both phases require GITHUB_WORKSPACE for source validation.
+# `screenshots` requires RUNNER_TEMP, GITHUB_OUTPUT, and SCREENSHOTS_PATH (may be empty).
+# It snapshots screenshots before the build and writes directory=<staging path> to GITHUB_OUTPUT.
+# `build` requires BUILD_ARTIFACT_PATH and RELEASE_FILES set to that staging path.
+# It adds build output and creates build.zip and build.tar.gz for release publication.
 set -euo pipefail
 
+# Print the canonical path of an existing source directory inside the workspace.
+# Reject the repository root, workflow tools, and Git metadata rather than publish them.
 validate_directory() {
   local directory workspace
   directory="$(realpath -e -- "$1")"
