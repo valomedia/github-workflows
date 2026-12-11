@@ -13,7 +13,7 @@ on:
         required: false
         type: string
         # renovate: datasource=node-version depName=node versioning=node
-        default: '24'
+        default: '26'
       build-command:
         description: Command that creates the release build. Must not be empty.
         required: false
