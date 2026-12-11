@@ -1,6 +1,9 @@
 {
   "name": "github-workflows",
   "private": true,
+  "scripts": {
+    "test": "node --test actions/sematic-release/release.test.mts"
+  },
   "devDependencies": {
     "conventional-changelog-conventionalcommits": "^9.3.1",
     "semantic-release": "^25.0.9"

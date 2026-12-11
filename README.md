@@ -41,6 +41,98 @@ and `skip-decompress: true` to keep the ZIP from being extracted.
 When several calls in one run upload, such as a matrix,
 give each its own `build-artifact-name`.
 
+## `sematic-release.yml`
+
+Creates a GitHub release from the exact `main` commit that triggered the caller.
+Call it from a scheduled or manually dispatched workflow;
+other events and branches fail rather than silently skipping.
+The caller needs `actions: read` and `contents: write`.
+No additional secret or npm publishing token is required.
+
+The latest run of `ci-workflow` for that SHA on `main` must have completed successfully.
+Missing, pending, failed, cancelled, or inaccessible CI fails CD before installation or build.
+It does not wait for CI, so schedule CD after your normal CI window,
+or dispatch it once CI has finished.
+Then it installs dependencies with `npm ci --include=dev`,
+runs optional release tests, preserves optional screenshots, builds, and releases.
+A release test failure prevents the build and release.
+
+| Input | What it does | Default |
+| --- | --- | --- |
+| `ci-workflow` | Caller CI workflow filename or ID whose latest run gates the release | `ci.yml` |
+| `node-version` | Node.js used for release tests and the build | Newest Node LTS |
+| `build-command` | Produces the release build; must not be empty | `npm run build` |
+| `build-artifact-path` | Directory containing the build output | `dist` |
+| `release-test-command` | Release test command; empty skips release tests | No release tests |
+| `release-install-command` | Extra install before enabled release tests, such as browser downloads | No install step |
+| `release-screenshots-path` | Directory of screenshots to include; requires `release-test-command` | No screenshots |
+| `concurrency-group` | Group this call joins; empty derives one | This workflow and `main` |
+
+Both path inputs select directories inside the caller's repository, not its root,
+Git metadata, or the reserved `.sematic-release-tools` checkout.
+A configured directory that does not exist fails the release.
+Each release has two assets, `<repository>-<version>.zip` and `<repository>-<version>.tar.gz`,
+for example `froobnicator-1.2.3.zip` and `froobnicator-1.2.3.tar.gz`.
+Both contain the build output under `build/`
+and optional screenshots under `screenshots/`.
+They preserve hidden files, empty directories, and symlinks without following the links.
+Screenshots are copied before the build so build cleanup cannot remove them from the release.
+Only select output intended for publication, including any hidden files and screenshots.
+
+The workflow uses its own locked semantic-release tooling and release runtime,
+not the caller's release dependencies or configuration.
+Conventional Commits determine the next version and release notes:
+`fix:` and `perf:` produce patches, `feat:` a minor, and breaking changes a major.
+Tags use `v<version>`; the caller's `package.json` version is not used or changed.
+It publishes on GitHub only, not npm, and does not comment on or label issues or PRs.
+No release-worthy commits is a successful no-op after the CI, release tests, and build checks,
+provided the last stable tag selected by semantic-release has a published GitHub release
+with both completed archive assets (or no previous release tag exists).
+A tag alone is not proof of publication:
+semantic-release pushes it before creating the release and uploading assets.
+If a retry finds a missing release, an unpublished draft, or incomplete assets,
+it fails with recovery guidance instead of reporting success.
+Inspect the original run, restore the correct release notes and both archives
+from that tagged commit, and finish publication manually before retrying.
+Preserve the tag and do not upload a later `main` build under an older version.
+This check also applies to an existing release tag when first adopting the workflow.
+API lookup failures must be resolved before the no-op can be verified.
+If the run is already behind `main` when publication starts,
+it fails rather than switching to an unverified commit;
+start another run after CI passes for the new SHA.
+Concurrency protects an active release from cancellation.
+GitHub keeps at most one pending run, replacing it when a newer invocation arrives.
+`scheduled-sftp-release.yml` remains available separately; this workflow does not deploy to SFTP.
+
+Example caller, stored in the consuming repository's `.github/workflows/cd.yml`:
+
+```yaml
+name: CD
+on:
+  schedule:
+    - cron: '21 3 * * 5'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    # Replace <full-commit-sha> with the commit of a released workflow version.
+    uses: valomedia/github-workflows/.github/workflows/sematic-release.yml@<full-commit-sha>
+    with:
+      ci-workflow: ci.yml
+      build-artifact-path: dist
+      release-install-command: npx playwright install --with-deps
+      release-test-command: npm run test:release
+      release-screenshots-path: test-results/screenshots
+```
+
+The repository's default branch must be `main` for the scheduled invocation.
+For a manual invocation, select `main` in the dispatch dialog.
+Omit the three `release-*` inputs when release tests are not needed.
+
 ## `android-ci.yml`
 
 `build`, `lint`, and `unit-tests` in parallel,
@@ -123,3 +215,17 @@ except root `.ht*` files such as `.htaccess`.
 | `concurrency-cancel-in-progress` | Whether joining cancels the release it supersedes | `false`, so releases queue |
 
 Pass `SFTP_PASSWORD` or `SFTP_PRIVATE_KEY` as a secret to authenticate.
+
+## Repository development
+
+The repository's `ci.yml` runs the release script regression tests in its `unit-tests` job
+on every pull request and push to `main`.
+To run the same checks locally, use Node 24 with Git, Bash, `zip`, `unzip`, and `tar` available:
+
+```sh
+npm ci --include=dev --ignore-scripts
+npm run test
+```
+
+The tests mock GitHub calls and use temporary local Git repositories;
+no releases are published.
