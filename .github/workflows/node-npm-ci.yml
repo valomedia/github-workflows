@@ -157,7 +157,6 @@ jobs:
 
   lint:
     if: ${{ inputs.lint-command != '' }}
-    needs: build
     runs-on: ubuntu-26.04
     timeout-minutes: 10
 
@@ -178,7 +177,6 @@ jobs:
         run: ${{ inputs.lint-command }}
 
   unit-tests:
-    needs: lint
     runs-on: ubuntu-26.04
     timeout-minutes: 10
 
