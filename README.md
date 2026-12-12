@@ -11,8 +11,7 @@ so a new OS version reaches callers only through a release of these workflows.
 
 ## `node-npm-ci.yml`
 
-`build`, `lint`, `unit-tests`, and `integration-tests`,
-each waiting on the one before it.
+`build`, `check`, `lint`, `unit-tests`, and `integration-tests`.
 
 | Input | What it does | Default |
 | --- | --- | --- |
@@ -20,6 +19,7 @@ each waiting on the one before it.
 | `build-command` | What `build` runs; empty skips it | `npm run build` |
 | `build-artifact-path` | Directory `build` uploads as a `.zip` and a `.tar.gz` artifact; empty skips the upload | Nothing is uploaded |
 | `build-artifact-name` | Name both artifacts get, before their extension | `node-build` |
+| `check-command` | What `check` runs | The job does not run |
 | `lint-command` | What `lint` runs; empty skips it | `npm run lint` |
 | `unit-test-command` | What `unit-tests` runs | `NODE_ENV=test npm run test` |
 | `integration-test-command` | What `integration-tests` runs | The job does not run |
@@ -187,34 +187,6 @@ with code signing off.
 | `instrumented-test-only-testing` | `-only-testing` target for that default | The whole scheme |
 | `concurrency-group` | Group this call joins; name one where two of your workflows call this on the same ref, or they cancel each other | This workflow and the caller's ref |
 | `concurrency-cancel-in-progress` | Whether joining cancels the run it supersedes | `true` |
-
-## `scheduled-sftp-release.yml`
-
-Releases `branch` to an SFTP host, tagged `v<UTC date>.<release-sequence>`.
-The caller needs `actions: read` and `contents: write`.
-
-It stops, without failing, when that release already exists,
-when nothing landed since the previous release,
-or when `ci-workflow` has no successful run for the commit being released.
-The mirror deletes remote files the build no longer produces,
-except root `.ht*` files such as `.htaccess`.
-
-| Input | What it does | Default |
-| --- | --- | --- |
-| `branch` | Branch the release is cut from | `main` |
-| `ci-workflow` | Workflow whose success gates the release | `ci.yml` |
-| `node-version` | Node.js the build runs on | Newest Node LTS |
-| `build-command` | Produces the directory to upload | `npm run build` |
-| `dist-path` | Directory the mirror uploads | `dist` |
-| `release-sequence` | Tells apart releases cut on the same UTC day | `0`, that day's first release |
-| `sftp-host` | Host to deploy to | The `SFTP_HOST` secret |
-| `sftp-port` | Port to reach it on | `22` |
-| `sftp-username` | User to log in as | The `SFTP_USERNAME` secret |
-| `sftp-remote-path` | Directory on the host to mirror into | The `SFTP_REMOTE_PATH` secret |
-| `concurrency-group` | Group this call joins; empty derives one | This workflow and `branch` |
-| `concurrency-cancel-in-progress` | Whether joining cancels the release it supersedes | `false`, so releases queue |
-
-Pass `SFTP_PASSWORD` or `SFTP_PRIVATE_KEY` as a secret to authenticate.
 
 ## Repository development
 
