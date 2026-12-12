@@ -3,6 +3,8 @@
   "extends": [
     "github>valomedia/renovate-config"
   ],
+  "automerge": true,
+  "platformAutomerge": false,
   "customDatasources": {
     "android-api-level": {
       "description": "Android API levels, from the apiVersion field endoflife.date records per Android release.",
