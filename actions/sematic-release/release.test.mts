@@ -144,6 +144,22 @@ function archiveEntries(command: string, args: string[]): string[] {
     .filter(Boolean).sort();
 }
 
+test('empty build-artifact-path skips staging and archiving, not the build or release', function () {
+  const workflow = require('js-yaml').load(readFileSync(new URL('../../.github/workflows/sematic-release.yml', import.meta.url), 'utf8'));
+  assert.equal(workflow.on.workflow_call.inputs['build-artifact-path'].default, 'dist');
+  const steps = workflow.jobs.release.steps;
+  for (const name of ['Preserve screenshots before the build', 'Archive release output']) {
+    const step = steps.find(function (step: { name: string }) { return step.name === name; });
+    assert.equal(step.if, "${{ inputs.build-artifact-path != '' }}");
+  }
+  for (const name of ['Build', 'Release on GitHub']) {
+    const step = steps.find(function (step: { name: string }) { return step.name === name; });
+    assert.equal(step.if, undefined);
+  }
+  const publish = steps.find(function (step: { name: string }) { return step.name === 'Release on GitHub'; });
+  assert.equal(publish.env.RELEASE_FILES, '${{ steps.release-files.outputs.directory }}');
+});
+
 test('both archives preserve build files, dotfiles, empty directories, and symlinks', function (t) {
   const f = fixture(t);
   file(f.workspace, 'output with spaces/index.html', 'release build');
@@ -226,42 +242,46 @@ test('GitHub assets use the repository and semantic-release version in both name
   assert.equal(options.fail, false);
 });
 
-test('the GitHub plugin uploads both assets with interpolated version names', async function (t) {
-  const f = fixture(t);
-  file(f.root, 'build.zip', 'zip payload');
-  file(f.root, 'build.tar.gz', 'tar payload');
-  const options = releaseOptions('owner/froobnicator', 'https://github.com', f.root);
-  const githubPlugin = options.plugins![2];
-  assert.ok(Array.isArray(githubPlugin));
-  const publishPath = join(dirname(require.resolve('@semantic-release/github')), 'lib/publish.js');
-  const { default: publish } = await import(pathToFileURL(publishPath).href);
-  const uploads: { name: string; data: Buffer }[] = [];
-  const calls: string[] = [];
-  class MockOctokit {
-    async request(route: string | { name: string; data: Buffer }) {
-      if (typeof route !== 'string') {
-        uploads.push(route);
-        return { data: { browser_download_url: `https://example.com/${route.name}` } };
+for (const uploadAssets of [true, false]) {
+  test(`the GitHub plugin creates a release with ${uploadAssets ? 'both versioned assets' : 'no uploads'}`, async function (t) {
+    const f = fixture(t);
+    file(f.root, 'build.zip', 'zip payload');
+    file(f.root, 'build.tar.gz', 'tar payload');
+    const options = releaseOptions('owner/froobnicator', 'https://github.com', uploadAssets ? f.root : '');
+    const githubPlugin = options.plugins![2];
+    assert.ok(Array.isArray(githubPlugin));
+    const publishPath = join(dirname(require.resolve('@semantic-release/github')), 'lib/publish.js');
+    const { default: publish } = await import(pathToFileURL(publishPath).href);
+    const uploads: { name: string; data: Buffer }[] = [];
+    const calls: string[] = [];
+    class MockOctokit {
+      async request(route: string | { name: string; data: Buffer }) {
+        if (typeof route !== 'string') {
+          uploads.push(route);
+          return { data: { browser_download_url: `https://example.com/${route.name}` } };
+        }
+        calls.push(route);
+        return { data: { id: 1, upload_url: 'https://example.com/upload', html_url: 'https://example.com/release' } };
       }
-      calls.push(route);
-      return { data: { id: 1, upload_url: 'https://example.com/upload', html_url: 'https://example.com/release' } };
     }
-  }
-  await publish(githubPlugin[1], {
-    cwd: f.workspace,
-    env: {},
-    options,
-    branch: { name: 'main', type: 'release', main: true },
-    nextRelease: { version: '1.2.3', gitTag: 'v1.2.3', name: 'v1.2.3', notes: 'Release notes' },
-    logger: { log() {}, error(message: string) { assert.fail(message); } },
-  }, { Octokit: MockOctokit });
-  uploads.sort(function (a, b) { return a.name.localeCompare(b.name); });
-  assert.deepEqual(uploads.map(function (upload) { return [upload.name, upload.data.toString()]; }), [
-    ['froobnicator-1.2.3.tar.gz', 'tar payload'],
-    ['froobnicator-1.2.3.zip', 'zip payload'],
-  ]);
-  assert.deepEqual(calls, ['POST /repos/{owner}/{repo}/releases', 'PATCH /repos/{owner}/{repo}/releases/{release_id}']);
-});
+    await publish(githubPlugin[1], {
+      cwd: f.workspace,
+      env: {},
+      options,
+      branch: { name: 'main', type: 'release', main: true },
+      nextRelease: { version: '1.2.3', gitTag: 'v1.2.3', name: 'v1.2.3', notes: 'Release notes' },
+      logger: { log() {}, error(message: string) { assert.fail(message); } },
+    }, { Octokit: MockOctokit });
+    uploads.sort(function (a, b) { return a.name.localeCompare(b.name); });
+    assert.deepEqual(uploads.map(function (upload) { return [upload.name, upload.data.toString()]; }), uploadAssets ? [
+      ['froobnicator-1.2.3.tar.gz', 'tar payload'],
+      ['froobnicator-1.2.3.zip', 'zip payload'],
+    ] : []);
+    assert.deepEqual(calls, uploadAssets
+      ? ['POST /repos/{owner}/{repo}/releases', 'PATCH /repos/{owner}/{repo}/releases/{release_id}']
+      : ['POST /repos/{owner}/{repo}/releases']);
+  });
+}
 
 test('missing archives fail before semantic-release can tag a release', function (t) {
   const f = fixture(t);
@@ -307,6 +327,34 @@ test('release isolates caller config and cosmiconfig meta-config using the actua
   assert.doesNotMatch(readFileSync(process.env.MOCK_GH_CALLS!, 'utf8'), /releases\/tags/);
 });
 
+test('release accepts explicitly disabled uploads without staging, but rejects an unset RELEASE_FILES', async function (t) {
+  const f = releaseFixture(t);
+  rmSync(join(f.root, 'build.zip'));
+  rmSync(join(f.root, 'build.tar.gz'));
+  process.env.RELEASE_FILES = '';
+  process.env.MOCK_RELEASE = JSON.stringify({ ...publishedRelease(), assets: [] });
+  const getConfigPath = join(dirname(require.resolve('semantic-release')), 'lib/get-config.js');
+  const { default: getConfig } = await import(pathToFileURL(getConfigPath).href);
+  const logger = { log() {}, error() {}, success() {}, scope() { return this; } };
+  await release(async function (options, environment) {
+    const configured = await getConfig({ ...environment, env: process.env, logger }, options);
+    const githubPlugin = configured.options.plugins[2];
+    assert.deepEqual(githubPlugin[1].assets, []);
+    await configured.plugins.analyzeCommits({
+      ...environment, env: process.env, logger, options: configured.options,
+      lastRelease: { gitTag: 'v1.0.0', version: '1.0.0' }, commits: [],
+    });
+    return false;
+  });
+  assert.match(readFileSync(process.env.MOCK_GH_CALLS!, 'utf8'), /releases\/tags\/v1\.0\.0/);
+  assert.equal(process.cwd(), f.workspace);
+
+  delete process.env.RELEASE_FILES;
+  await assert.rejects(release(async function () {
+    assert.fail('An unset RELEASE_FILES must fail before invoking semantic-release');
+  }), /Missing GitHub Actions release environment/);
+});
+
 test('release restores its working directory and removes isolation files after failure', async function (t) {
   const f = releaseFixture(t);
   let directory: string | undefined;
@@ -350,6 +398,31 @@ test('no-op verification rejects missing, draft, incomplete, and inaccessible re
   assert.ok(readFileSync(process.env.MOCK_GH_CALLS!, 'utf8').trim().split('\n').every(function (call) {
     return call === 'api repos/owner/froobnicator/releases/tags/v1.0.0';
   }));
+});
+
+test('assetless no-op verification still requires a published stable release', function (t) {
+  const f = releaseFixture(t);
+  const lastRelease = { gitTag: 'v1.0.0', version: '1.0.0' };
+  const assetless = { ...publishedRelease(), assets: [] };
+  process.env.MOCK_RELEASE = JSON.stringify(assetless);
+  assert.doesNotThrow(function () { assertPublishedRelease(f.workspace, 'owner/froobnicator', lastRelease, false); });
+  assert.throws(function () { assertPublishedRelease(f.workspace, 'owner/froobnicator', lastRelease); }, /Cannot verify/);
+  for (const changes of [
+    { draft: true },
+    { prerelease: true },
+    { published_at: null },
+    { tag_name: 'v0.9.0' },
+  ]) {
+    process.env.MOCK_RELEASE = JSON.stringify({ ...assetless, ...changes });
+    assert.throws(function () { assertPublishedRelease(f.workspace, 'owner/froobnicator', lastRelease, false); }, /Restore the release notes from the tagged commit.*Preserve the existing tag/);
+  }
+  for (const response of ['null', '{}', 'not JSON']) {
+    process.env.MOCK_RELEASE = response;
+    assert.throws(function () { assertPublishedRelease(f.workspace, 'owner/froobnicator', lastRelease, false); }, /Cannot verify/);
+  }
+  process.env.MOCK_RELEASE = JSON.stringify(assetless);
+  process.env.MOCK_RELEASE_STATUS = '1';
+  assert.throws(function () { assertPublishedRelease(f.workspace, 'owner/froobnicator', lastRelease, false); }, /API lookup failed/);
 });
 
 test('failed publication after tagging cannot become a successful no-op on retry', function (t) {

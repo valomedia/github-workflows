@@ -20,7 +20,9 @@ on:
         type: string
         default: npm run build
       build-artifact-path:
-        description: Directory containing the build output, relative to the caller's repository.
+        description: >-
+          Directory containing the build output, relative to the caller's repository.
+          Set to an empty string to skip all asset uploads, including screenshots.
         required: false
         type: string
         default: dist
@@ -133,6 +135,7 @@ jobs:
         run: ${{ inputs.release-test-command }}
 
       - name: Preserve screenshots before the build
+        if: ${{ inputs.build-artifact-path != '' }}
         id: release-files
         env:
           SCREENSHOTS_PATH: ${{ inputs.release-screenshots-path }}
@@ -142,6 +145,7 @@ jobs:
         run: ${{ inputs.build-command }}
 
       - name: Archive release output
+        if: ${{ inputs.build-artifact-path != '' }}
         env:
           BUILD_ARTIFACT_PATH: ${{ inputs.build-artifact-path }}
           RELEASE_FILES: ${{ steps.release-files.outputs.directory }}
