@@ -20,11 +20,11 @@ on:
         type: string
         default: pod install --repo-update
       workspace:
-        description: Xcode workspace passed to default build and test commands.
+        description: Xcode workspace passed to default build, test, and archive commands.
         required: true
         type: string
       scheme:
-        description: Xcode scheme passed to default build and test commands.
+        description: Xcode scheme passed to default build, test, and archive commands.
         required: true
         type: string
       simulator-name:
@@ -33,10 +33,9 @@ on:
         type: string
         default: iOS CI iPhone
       simulator-device:
-        description: Specific iPhone simulator device name. Leave empty to use the newest available iPhone Pro Max device type.
-        required: false
+        description: Exact simulator device type name, such as iPhone 16. Must be available on the selected runner and Xcode; no device substitution is performed.
+        required: true
         type: string
-        default: ''
       lint-command:
         description: Lint command. Set to an empty string to skip the lint step.
         required: false
@@ -58,7 +57,7 @@ on:
         type: string
         default: ''
       instrumented-test-command:
-        description: Custom instrumented test command. Leave empty to use the default xcodebuild command with instrumented-test-only-testing.
+        description: Custom instrumented test command. For result collection, write its result bundle to IOS_CI_RESULT_BUNDLE_PATH. Leave empty to use the default xcodebuild command.
         required: false
         type: string
         default: ''
@@ -67,6 +66,49 @@ on:
         required: false
         type: string
         default: ''
+      instrumented-test-skip-testing:
+        description: Newline-separated xcodebuild skip-testing identifiers for the default instrumented test command.
+        required: false
+        type: string
+        default: ''
+      instrumented-test-artifact-name:
+        description: Name for instrumented test results uploaded even on failure. Use unique names for multiple calls in one run.
+        required: false
+        type: string
+        default: instrumented-test-results
+      instrumented-test-screenshots:
+        description: >-
+          Export xcresult attachments after instrumented tests and require at least one PNG screenshot,
+          even when tests fail.
+          Requires instrumented-test-command or instrumented-test-only-testing to enable the job.
+        required: false
+        type: boolean
+        default: false
+      instrumented-test-screenshots-command:
+        description: Optional postprocessing command after attachment export, such as renaming screenshots in IOS_CI_SCREENSHOTS_PATH. Requires instrumented-test-screenshots.
+        required: false
+        type: string
+        default: ''
+      instrumented-test-screenshots-artifact-name:
+        description: Name for the optional PNG screenshot artifact. Use unique names for multiple calls in one run.
+        required: false
+        type: string
+        default: instrumented-test-screenshots
+      signing-enabled:
+        description: Archive and upload a single-profile ad-hoc IPA on pushes and same-repository pull requests, excluding Dependabot. Requires signing secrets and a manually configured app target.
+        required: false
+        type: boolean
+        default: false
+      signing-prepare-command:
+        description: Optional app-specific signing configuration command, run after signing setup and before archive. Uses exported IOS_CI signing values.
+        required: false
+        type: string
+        default: ''
+      signing-artifact-name:
+        description: Name for the optional signed IPA artifact. Use unique names for multiple calls in one run.
+        required: false
+        type: string
+        default: ios-ad-hoc-ipa
       concurrency-group:
         description: Concurrency group this call joins. Set to an empty string to derive one from this workflow and the caller's ref.
         required: false
@@ -77,6 +119,19 @@ on:
         required: false
         type: boolean
         default: true
+    secrets:
+      IOS_DISTRIBUTION_CERTIFICATE_BASE64:
+        description: Base64-encoded PKCS#12 distribution certificate including its private key. Required when signing is enabled on a permitted event.
+        required: false
+      IOS_DISTRIBUTION_CERTIFICATE_PASSWORD:
+        description: Password for the PKCS#12 certificate; omit for a passwordless certificate.
+        required: false
+      IOS_ADHOC_PROVISIONING_PROFILE_BASE64:
+        description: Base64-encoded ad-hoc profile for one explicit app bundle identifier, containing the imported certificate.
+        required: false
+
+permissions:
+  contents: read
 
 concurrency:
   # Named after this workflow rather than `github.workflow`, which resolves to the *caller's*
@@ -90,6 +145,18 @@ concurrency:
   group: ${{ inputs.concurrency-group || format('ios-ci-{0}', github.ref) }}
   cancel-in-progress: ${{ inputs.concurrency-cancel-in-progress }}
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  IOS_CI_TOOLS: ${{ github.workspace }}/.ios-ci-tools/actions/ios-ci
+  IOS_CI_XCODE_PATH: ${{ inputs.xcode-path }}
+  IOS_CI_WORKSPACE: ${{ inputs.workspace }}
+  IOS_CI_SCHEME: ${{ inputs.scheme }}
+  IOS_CI_SIMULATOR_NAME: ${{ inputs.simulator-name }}
+  IOS_CI_SIMULATOR_DEVICE: ${{ inputs.simulator-device }}
+
 jobs:
   lint:
     runs-on: ${{ inputs.runs-on }}
@@ -98,45 +165,27 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ios-ci-tools
+          persist-credentials: false
 
       - name: Select Xcode
         if: ${{ inputs.xcode-path != '' }}
-        run: sudo xcode-select -s "${{ inputs.xcode-path }}"
+        run: sudo xcode-select -s "$IOS_CI_XCODE_PATH"
 
       - name: Install dependencies
         if: ${{ inputs.install-command != '' }}
         run: ${{ inputs.install-command }}
 
       - name: Create iOS simulator
-        shell: bash
-        env:
-          IOS_CI_SIMULATOR_NAME: ${{ inputs.simulator-name }}
-          IOS_CI_SIMULATOR_DEVICE: ${{ inputs.simulator-device }}
-        run: |
-          set -euo pipefail
-
-          device_types="$(xcrun simctl list devicetypes --json)"
-
-          if [ -n "${IOS_CI_SIMULATOR_DEVICE}" ]; then
-            device_identifier="$(jq -r --arg name "${IOS_CI_SIMULATOR_DEVICE}" \
-              'first(.devicetypes[] | select(.name == $name)).identifier // ""' \
-              <<< "${device_types}")"
-          else
-            device_identifier="$(jq -r \
-              '[.devicetypes[] | select(.name | test("^iPhone [0-9]+ Pro Max$"))]
-                | max_by(.name | capture("^iPhone (?<major>[0-9]+) ").major | tonumber).identifier // ""' \
-              <<< "${device_types}")"
-          fi
-
-          if [ -z "${device_identifier}" ]; then
-            echo "::error::No simulator device type matched ${IOS_CI_SIMULATOR_DEVICE:-the newest iPhone Pro Max}."
-            exit 1
-          fi
-
-          simulator_udid="$(xcrun simctl create "${IOS_CI_SIMULATOR_NAME}" "${device_identifier}")"
-
-          echo "Created ${IOS_CI_SIMULATOR_NAME} (${simulator_udid}) using ${device_identifier}."
-          echo "IOS_CI_SIMULATOR_UDID=${simulator_udid}" >> "${GITHUB_ENV}"
+        run: python3 "$IOS_CI_TOOLS/simulator.py"
 
       - name: Lint
         if: ${{ inputs.lint-command != '' }}
@@ -144,50 +193,32 @@ jobs:
 
   build:
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.signing-enabled && 60 || 30 }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ios-ci-tools
+          persist-credentials: false
 
       - name: Select Xcode
         if: ${{ inputs.xcode-path != '' }}
-        run: sudo xcode-select -s "${{ inputs.xcode-path }}"
+        run: sudo xcode-select -s "$IOS_CI_XCODE_PATH"
 
       - name: Install dependencies
         if: ${{ inputs.install-command != '' }}
         run: ${{ inputs.install-command }}
 
       - name: Create iOS simulator
-        shell: bash
-        env:
-          IOS_CI_SIMULATOR_NAME: ${{ inputs.simulator-name }}
-          IOS_CI_SIMULATOR_DEVICE: ${{ inputs.simulator-device }}
-        run: |
-          set -euo pipefail
-
-          device_types="$(xcrun simctl list devicetypes --json)"
-
-          if [ -n "${IOS_CI_SIMULATOR_DEVICE}" ]; then
-            device_identifier="$(jq -r --arg name "${IOS_CI_SIMULATOR_DEVICE}" \
-              'first(.devicetypes[] | select(.name == $name)).identifier // ""' \
-              <<< "${device_types}")"
-          else
-            device_identifier="$(jq -r \
-              '[.devicetypes[] | select(.name | test("^iPhone [0-9]+ Pro Max$"))]
-                | max_by(.name | capture("^iPhone (?<major>[0-9]+) ").major | tonumber).identifier // ""' \
-              <<< "${device_types}")"
-          fi
-
-          if [ -z "${device_identifier}" ]; then
-            echo "::error::No simulator device type matched ${IOS_CI_SIMULATOR_DEVICE:-the newest iPhone Pro Max}."
-            exit 1
-          fi
-
-          simulator_udid="$(xcrun simctl create "${IOS_CI_SIMULATOR_NAME}" "${device_identifier}")"
-
-          echo "Created ${IOS_CI_SIMULATOR_NAME} (${simulator_udid}) using ${device_identifier}."
-          echo "IOS_CI_SIMULATOR_UDID=${simulator_udid}" >> "${GITHUB_ENV}"
+        run: python3 "$IOS_CI_TOOLS/simulator.py"
 
       - name: Build app
         if: ${{ inputs.build-command != '' }}
@@ -195,17 +226,48 @@ jobs:
 
       - name: Build app with xcodebuild
         if: ${{ inputs.build-command == '' }}
-        env:
-          IOS_CI_WORKSPACE: ${{ inputs.workspace }}
-          IOS_CI_SCHEME: ${{ inputs.scheme }}
         run: |
-          set -euo pipefail
-
           xcodebuild build \
-            -workspace "${IOS_CI_WORKSPACE}" \
-            -scheme "${IOS_CI_SCHEME}" \
+            -workspace "$IOS_CI_WORKSPACE" \
+            -scheme "$IOS_CI_SCHEME" \
             -destination "platform=iOS Simulator,id=${IOS_CI_SIMULATOR_UDID}" \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Set up ad-hoc signing
+        id: signing
+        if: >-
+          inputs.signing-enabled && github.actor != 'dependabot[bot]' &&
+          (github.event_name == 'push' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+        env:
+          IOS_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
+          IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          IOS_ADHOC_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_ADHOC_PROVISIONING_PROFILE_BASE64 }}
+        run: python3 "$IOS_CI_TOOLS/signing.py" setup
+
+      - name: Configure app signing
+        if: ${{ steps.signing.outcome == 'success' && inputs.signing-prepare-command != '' }}
+        run: ${{ inputs.signing-prepare-command }}
+
+      - name: Archive app
+        if: ${{ steps.signing.outcome == 'success' }}
+        run: python3 "$IOS_CI_TOOLS/signing.py" archive
+
+      - name: Export ad-hoc IPA
+        if: ${{ steps.signing.outcome == 'success' }}
+        run: python3 "$IOS_CI_TOOLS/signing.py" export
+
+      - name: Upload ad-hoc IPA
+        if: ${{ steps.signing.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.signing-artifact-name }}
+          path: ${{ runner.temp }}/ios-ci-signing/ipa/*.ipa
+          if-no-files-found: error
+
+      - name: Clean up signing assets
+        if: ${{ always() && steps.signing.outcome != 'skipped' && steps.signing.outcome != '' }}
+        run: python3 "$IOS_CI_TOOLS/signing.py" cleanup
 
   unit-tests:
     runs-on: ${{ inputs.runs-on }}
@@ -214,45 +276,27 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ios-ci-tools
+          persist-credentials: false
 
       - name: Select Xcode
         if: ${{ inputs.xcode-path != '' }}
-        run: sudo xcode-select -s "${{ inputs.xcode-path }}"
+        run: sudo xcode-select -s "$IOS_CI_XCODE_PATH"
 
       - name: Install dependencies
         if: ${{ inputs.install-command != '' }}
         run: ${{ inputs.install-command }}
 
       - name: Create iOS simulator
-        shell: bash
-        env:
-          IOS_CI_SIMULATOR_NAME: ${{ inputs.simulator-name }}
-          IOS_CI_SIMULATOR_DEVICE: ${{ inputs.simulator-device }}
-        run: |
-          set -euo pipefail
-
-          device_types="$(xcrun simctl list devicetypes --json)"
-
-          if [ -n "${IOS_CI_SIMULATOR_DEVICE}" ]; then
-            device_identifier="$(jq -r --arg name "${IOS_CI_SIMULATOR_DEVICE}" \
-              'first(.devicetypes[] | select(.name == $name)).identifier // ""' \
-              <<< "${device_types}")"
-          else
-            device_identifier="$(jq -r \
-              '[.devicetypes[] | select(.name | test("^iPhone [0-9]+ Pro Max$"))]
-                | max_by(.name | capture("^iPhone (?<major>[0-9]+) ").major | tonumber).identifier // ""' \
-              <<< "${device_types}")"
-          fi
-
-          if [ -z "${device_identifier}" ]; then
-            echo "::error::No simulator device type matched ${IOS_CI_SIMULATOR_DEVICE:-the newest iPhone Pro Max}."
-            exit 1
-          fi
-
-          simulator_udid="$(xcrun simctl create "${IOS_CI_SIMULATOR_NAME}" "${device_identifier}")"
-
-          echo "Created ${IOS_CI_SIMULATOR_NAME} (${simulator_udid}) using ${device_identifier}."
-          echo "IOS_CI_SIMULATOR_UDID=${simulator_udid}" >> "${GITHUB_ENV}"
+        run: python3 "$IOS_CI_TOOLS/simulator.py"
 
       - name: Unit tests
         if: ${{ inputs.unit-test-command != '' }}
@@ -261,20 +305,16 @@ jobs:
       - name: Unit tests with xcodebuild
         if: ${{ inputs.unit-test-command == '' }}
         env:
-          IOS_CI_WORKSPACE: ${{ inputs.workspace }}
-          IOS_CI_SCHEME: ${{ inputs.scheme }}
           IOS_CI_ONLY_TESTING: ${{ inputs.unit-test-only-testing }}
         run: |
-          set -euo pipefail
-
           only_testing_args=()
-          if [ -n "${IOS_CI_ONLY_TESTING}" ]; then
+          if [ -n "$IOS_CI_ONLY_TESTING" ]; then
             only_testing_args+=("-only-testing:${IOS_CI_ONLY_TESTING}")
           fi
 
           xcodebuild test \
-            -workspace "${IOS_CI_WORKSPACE}" \
-            -scheme "${IOS_CI_SCHEME}" \
+            -workspace "$IOS_CI_WORKSPACE" \
+            -scheme "$IOS_CI_SCHEME" \
             -destination "platform=iOS Simulator,id=${IOS_CI_SIMULATOR_UDID}" \
             "${only_testing_args[@]}" \
             CODE_SIGNING_ALLOWED=NO
@@ -287,45 +327,38 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ios-ci-tools
+          persist-credentials: false
 
       - name: Select Xcode
         if: ${{ inputs.xcode-path != '' }}
-        run: sudo xcode-select -s "${{ inputs.xcode-path }}"
+        run: sudo xcode-select -s "$IOS_CI_XCODE_PATH"
 
       - name: Install dependencies
         if: ${{ inputs.install-command != '' }}
         run: ${{ inputs.install-command }}
 
       - name: Create iOS simulator
-        shell: bash
+        run: python3 "$IOS_CI_TOOLS/simulator.py"
+
+      - name: Prepare instrumented test results
         env:
-          IOS_CI_SIMULATOR_NAME: ${{ inputs.simulator-name }}
-          IOS_CI_SIMULATOR_DEVICE: ${{ inputs.simulator-device }}
+          IOS_CI_RESULT_BUNDLE_PATH: ${{ runner.temp }}/ios-ci-tests/InstrumentedTests.xcresult
+          IOS_CI_SCREENSHOTS_PATH: ${{ runner.temp }}/ios-ci-tests/Screenshots
         run: |
-          set -euo pipefail
-
-          device_types="$(xcrun simctl list devicetypes --json)"
-
-          if [ -n "${IOS_CI_SIMULATOR_DEVICE}" ]; then
-            device_identifier="$(jq -r --arg name "${IOS_CI_SIMULATOR_DEVICE}" \
-              'first(.devicetypes[] | select(.name == $name)).identifier // ""' \
-              <<< "${device_types}")"
-          else
-            device_identifier="$(jq -r \
-              '[.devicetypes[] | select(.name | test("^iPhone [0-9]+ Pro Max$"))]
-                | max_by(.name | capture("^iPhone (?<major>[0-9]+) ").major | tonumber).identifier // ""' \
-              <<< "${device_types}")"
-          fi
-
-          if [ -z "${device_identifier}" ]; then
-            echo "::error::No simulator device type matched ${IOS_CI_SIMULATOR_DEVICE:-the newest iPhone Pro Max}."
-            exit 1
-          fi
-
-          simulator_udid="$(xcrun simctl create "${IOS_CI_SIMULATOR_NAME}" "${device_identifier}")"
-
-          echo "Created ${IOS_CI_SIMULATOR_NAME} (${simulator_udid}) using ${device_identifier}."
-          echo "IOS_CI_SIMULATOR_UDID=${simulator_udid}" >> "${GITHUB_ENV}"
+          mkdir -p "$(dirname "$IOS_CI_RESULT_BUNDLE_PATH")"
+          {
+            echo "IOS_CI_RESULT_BUNDLE_PATH=$IOS_CI_RESULT_BUNDLE_PATH"
+            echo "IOS_CI_SCREENSHOTS_PATH=$IOS_CI_SCREENSHOTS_PATH"
+          } >> "$GITHUB_ENV"
 
       - name: Instrumented tests
         if: ${{ inputs.instrumented-test-command != '' }}
@@ -334,20 +367,58 @@ jobs:
       - name: Instrumented tests with xcodebuild
         if: ${{ inputs.instrumented-test-command == '' }}
         env:
-          IOS_CI_WORKSPACE: ${{ inputs.workspace }}
-          IOS_CI_SCHEME: ${{ inputs.scheme }}
           IOS_CI_ONLY_TESTING: ${{ inputs.instrumented-test-only-testing }}
+          IOS_CI_SKIP_TESTING: ${{ inputs.instrumented-test-skip-testing }}
         run: |
-          set -euo pipefail
-
-          only_testing_args=()
-          if [ -n "${IOS_CI_ONLY_TESTING}" ]; then
-            only_testing_args+=("-only-testing:${IOS_CI_ONLY_TESTING}")
+          testing_args=()
+          if [ -n "$IOS_CI_ONLY_TESTING" ]; then
+            testing_args+=("-only-testing:${IOS_CI_ONLY_TESTING}")
           fi
+          while IFS= read -r target; do
+            target="${target%$'\r'}"
+            if [ -n "$target" ]; then
+              testing_args+=("-skip-testing:${target}")
+            fi
+          done <<< "$IOS_CI_SKIP_TESTING"
 
           xcodebuild test \
-            -workspace "${IOS_CI_WORKSPACE}" \
-            -scheme "${IOS_CI_SCHEME}" \
+            -workspace "$IOS_CI_WORKSPACE" \
+            -scheme "$IOS_CI_SCHEME" \
             -destination "platform=iOS Simulator,id=${IOS_CI_SIMULATOR_UDID}" \
-            "${only_testing_args[@]}" \
+            -resultBundlePath "$IOS_CI_RESULT_BUNDLE_PATH" \
+            "${testing_args[@]}" \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Export instrumented test screenshots
+        id: screenshots
+        if: ${{ always() && inputs.instrumented-test-screenshots }}
+        run: |
+          if [ ! -d "$IOS_CI_RESULT_BUNDLE_PATH" ]; then
+            echo '::error::No instrumented test result bundle found.'
+            exit 1
+          fi
+          mkdir -p "$IOS_CI_SCREENSHOTS_PATH"
+          xcrun xcresulttool export attachments \
+            --path "$IOS_CI_RESULT_BUNDLE_PATH" \
+            --output-path "$IOS_CI_SCREENSHOTS_PATH" \
+            | tee "$IOS_CI_SCREENSHOTS_PATH/export.log"
+
+      - name: Postprocess instrumented test screenshots
+        if: ${{ always() && steps.screenshots.outcome == 'success' && inputs.instrumented-test-screenshots-command != '' }}
+        run: ${{ inputs.instrumented-test-screenshots-command }}
+
+      - name: Upload instrumented test screenshots
+        if: ${{ always() && inputs.instrumented-test-screenshots }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.instrumented-test-screenshots-artifact-name }}
+          path: ${{ runner.temp }}/ios-ci-tests/Screenshots/**/*.png
+          if-no-files-found: error
+
+      - name: Upload instrumented test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.instrumented-test-artifact-name }}
+          path: ${{ runner.temp }}/ios-ci-tests
+          if-no-files-found: warn
