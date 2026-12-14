@@ -62,16 +62,21 @@ A release test failure prevents the build and release.
 | `ci-workflow` | Caller CI workflow filename or ID whose latest run gates the release | `ci.yml` |
 | `node-version` | Node.js used for release tests and the build | Newest Node LTS |
 | `build-command` | Produces the release build; must not be empty | `npm run build` |
-| `build-artifact-path` | Directory containing the build output | `dist` |
+| `build-artifact-path` | Directory containing the build output; empty skips all asset uploads, including screenshots | `dist` |
 | `release-test-command` | Release test command; empty skips release tests | No release tests |
 | `release-install-command` | Extra install before enabled release tests, such as browser downloads | No install step |
 | `release-screenshots-path` | Directory of screenshots to include; requires `release-test-command` | No screenshots |
 | `concurrency-group` | Group this call joins; empty derives one | This workflow and `main` |
 
-Both path inputs select directories inside the caller's repository, not its root,
-Git metadata, or the reserved `.sematic-release-tools` checkout.
+Set `build-artifact-path: ''` to release without uploaded assets.
+CI verification, release tests, and the build still run;
+screenshot staging and archiving are skipped.
+GitHub's automatic source archives remain available.
+
+When uploads are enabled, both path inputs select directories inside the caller's repository,
+not its root, Git metadata, or the reserved `.sematic-release-tools` checkout.
 A configured directory that does not exist fails the release.
-Each release has two assets, `<repository>-<version>.zip` and `<repository>-<version>.tar.gz`,
+Each release then has two assets, `<repository>-<version>.zip` and `<repository>-<version>.tar.gz`,
 for example `froobnicator-1.2.3.zip` and `froobnicator-1.2.3.tar.gz`.
 Both contain the build output under `build/`
 and optional screenshots under `screenshots/`.
@@ -87,13 +92,19 @@ Tags use `v<version>`; the caller's `package.json` version is not used or change
 It publishes on GitHub only, not npm, and does not comment on or label issues or PRs.
 No release-worthy commits is a successful no-op after the CI, release tests, and build checks,
 provided the last stable tag selected by semantic-release has a published GitHub release
-with both completed archive assets (or no previous release tag exists).
+with both completed archive assets when uploads are enabled
+(or no previous release tag exists).
+The current `build-artifact-path` setting determines whether baseline assets are required;
+enabling uploads after an assetless release requires completing that baseline's archives
+before a no-op can succeed.
 A tag alone is not proof of publication:
 semantic-release pushes it before creating the release and uploading assets.
-If a retry finds a missing release, an unpublished draft, or incomplete assets,
+If a retry finds a missing release, an unpublished draft,
+or incomplete assets when uploads are enabled,
 it fails with recovery guidance instead of reporting success.
-Inspect the original run, restore the correct release notes and both archives
-from that tagged commit, and finish publication manually before retrying.
+Inspect the original run and restore the correct release notes from that tagged commit,
+plus both archives if uploads are enabled.
+Finish publication manually before retrying.
 Preserve the tag and do not upload a later `main` build under an older version.
 This check also applies to an existing release tag when first adopting the workflow.
 API lookup failures must be resolved before the no-op can be verified.
