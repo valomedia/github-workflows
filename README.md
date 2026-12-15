@@ -273,20 +273,3 @@ jobs:
       unit-test-only-testing: MyAppTests
       instrumented-test-only-testing: MyAppUITests
 ```
-
-## Repository development
-
-The repository's `ci.yml` runs the release and iOS regression tests in its `unit-tests` job
-on every pull request and push to `main`.
-To run the same checks locally, use Node 24 with Python 3.10 or newer,
-Git, Bash, `zip`, `unzip`, and `tar` available:
-
-```sh
-npm ci --include=dev --ignore-scripts
-npm run test
-```
-
-The tests mock GitHub calls and Apple tools and use temporary local Git repositories;
-no releases are published or real certificates imported.
-Native simulator, screenshot, and signing checks require macOS with Xcode
-and are not covered by these offline tests.
