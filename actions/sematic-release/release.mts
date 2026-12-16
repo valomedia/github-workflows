@@ -40,7 +40,13 @@ export function releaseOptions(repository: string, serverUrl: string, releaseFil
     repositoryUrl: `${serverUrl}/${repository}.git`,
     tagFormat: 'v${version}',
     plugins: [
-      [require.resolve('@semantic-release/commit-analyzer'), { preset: 'conventionalcommits' }],
+      [require.resolve('@semantic-release/commit-analyzer'), {
+        preset: 'conventionalcommits',
+        releaseRules: [
+          { breaking: true, release: 'major' },
+          { type: 'chore', release: 'patch' },
+        ],
+      }],
       [require.resolve('@semantic-release/release-notes-generator'), { preset: 'conventionalcommits' }],
       [require.resolve('@semantic-release/github'), { assets }],
     ],
