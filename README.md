@@ -174,12 +174,13 @@ plus `instrumented-tests` on an emulator.
 
 `lint`, `build`, `unit-tests`, and `instrumented-tests` in parallel on macOS.
 The instrumented tests are the UI tests, named to match the Android workflow,
-and run only when one of the two instrumented inputs is set.
+and run only when `instrumented-test-command` or `instrumented-test-only-testing` is nonempty.
 
-Every job creates its own simulator
-and exports the UDID as `IOS_CI_SIMULATOR_UDID`.
-The default build and test commands drive `xcodebuild` against that simulator,
-with code signing off.
+Supply `simulator-device` with an exact name from `xcrun simctl list devicetypes`, such as `iPhone 16`.
+Each job uses the newest compatible installed iOS runtime; there is no fallback device.
+Custom commands can use `IOS_CI_SIMULATOR_UDID`.
+Default builds and tests use that simulator with signing off.
+Keep `.ios-ci-tools` reserved for the workflow's helpers.
 
 | Input | What it does | Default |
 | --- | --- | --- |
@@ -188,7 +189,7 @@ with code signing off.
 | `runs-on` | Runner every job takes | Newest macOS runner |
 | `xcode-path` | Xcode every job selects; empty keeps the runner's choice | `/Applications/Xcode.app` |
 | `install-command` | Dependency install every job runs; empty skips it | `pod install --repo-update` |
-| `simulator-device` | Device type each job simulates | Newest iPhone Pro Max on the runner |
+| `simulator-device` | Exact device type each job simulates; no automatic device selection | required |
 | `simulator-name` | Name that simulator gets | `iOS CI iPhone` |
 | `lint-command` | What `lint` runs; empty skips it | `./scripts/lint.sh` |
 | `build-command` | What `build` runs | `xcodebuild build` |
@@ -196,19 +197,79 @@ with code signing off.
 | `unit-test-only-testing` | `-only-testing` target for that default | The whole scheme |
 | `instrumented-test-command` | What `instrumented-tests` runs | `xcodebuild test` |
 | `instrumented-test-only-testing` | `-only-testing` target for that default | The whole scheme |
+| `instrumented-test-skip-testing` | Newline-separated `-skip-testing` identifiers for the default command | No exclusions |
+| `instrumented-test-artifact-name` | Results artifact uploaded even after test failure | `instrumented-test-results` |
+| `instrumented-test-screenshots` | Export PNG screenshots from enabled instrumented tests | `false` |
+| `instrumented-test-screenshots-command` | Optional postprocessing after screenshot export | No postprocessing |
+| `instrumented-test-screenshots-artifact-name` | Name for the PNG screenshot upload | `instrumented-test-screenshots` |
+| `signing-enabled` | Add a signed ad-hoc IPA archive, export, and upload to `build` | `false` |
+| `signing-prepare-command` | Configure app-target signing using the exported signing values | No configuration hook |
+| `signing-artifact-name` | Name for the signed IPA upload | `ios-ad-hoc-ipa` |
 | `concurrency-group` | Group this call joins; name one where two of your workflows call this on the same ref, or they cancel each other | This workflow and the caller's ref |
 | `concurrency-cancel-in-progress` | Whether joining cancels the run it supersedes | `true` |
 
-## Repository development
+### Results and screenshots
 
-The repository's `ci.yml` runs the release script regression tests in its `unit-tests` job
-on every pull request and push to `main`.
-To run the same checks locally, use Node 24 with Git, Bash, `zip`, `unzip`, and `tar` available:
+Instrumented test results are uploaded even on failure; missing results produce a warning.
+Custom test commands must handle their own test selection
+and pass `-resultBundlePath "$IOS_CI_RESULT_BUNDLE_PATH"` to collect results.
 
-```sh
-npm ci --include=dev --ignore-scripts
-npm run test
+Set `instrumented-test-screenshots: true` to export and upload PNG attachments.
+This does not enable the instrumented job by itself:
+set `instrumented-test-command` or `instrumented-test-only-testing` too.
+Missing results, export errors, or missing PNGs fail screenshot collection.
+The optional postprocessing command uses `IOS_CI_SCREENSHOTS_PATH`.
+Use unique artifact names for multiple calls in one run.
+
+### Optional ad-hoc signing
+
+Set `signing-enabled: true` and pass these workflow secrets explicitly or through `secrets: inherit`:
+
+- `IOS_DISTRIBUTION_CERTIFICATE_BASE64`: single-line base64 of a `.p12` including its private key.
+- `IOS_DISTRIBUTION_CERTIFICATE_PASSWORD`: its password; omit for a passwordless certificate.
+- `IOS_ADHOC_PROVISIONING_PROFILE_BASE64`: single-line base64 of the ad-hoc provisioning profile.
+
+Signing runs only on pushes and same-repository pull requests, excluding Dependabot;
+other runs stay unsigned and need no secrets.
+Only enable it when those authors are trusted with signing credentials.
+Missing or invalid signing material fails eligible builds.
+
+One explicit app bundle identifier and one unexpired ad-hoc profile are supported;
+apps needing multiple profiles require a separate signing workflow.
+Configure manual signing on the app target, not dependency targets.
+The optional `signing-prepare-command` runs before archive with:
+
+- `IOS_CI_CODE_SIGN_IDENTITY` and `IOS_CI_CODE_SIGN_IDENTITY_SHA1`
+- `IOS_CI_DEVELOPMENT_TEAM_ID` and `IOS_CI_BUNDLE_IDENTIFIER`
+- `IOS_CI_PROVISIONING_PROFILE_NAME` and `IOS_CI_PROVISIONING_PROFILE_UUID`
+- `IOS_CI_SIGNING_KEYCHAIN`, `IOS_CI_ARCHIVE_PATH`, and `IOS_CI_IPA_PATH`
+
+Signing assets are cleaned up on success or failure.
+Only the IPA is uploaded, not the private-key PKCS#12 file or temporary keychain.
+Its embedded profile exposes provisioned-device identifiers and public certificate data to artifact readers.
+
+### Example caller
+
+An unsigned caller with UI tests; signing and screenshots are opt-in.
+
+```yaml
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    # Replace <full-commit-sha> with the commit of a released workflow version.
+    uses: valomedia/github-workflows/.github/workflows/ios-ci.yml@<full-commit-sha>
+    with:
+      workspace: MyApp.xcworkspace
+      scheme: MyApp
+      simulator-device: iPhone 16
+      unit-test-only-testing: MyAppTests
+      instrumented-test-only-testing: MyAppUITests
 ```
-
-The tests mock GitHub calls and use temporary local Git repositories;
-no releases are published.
