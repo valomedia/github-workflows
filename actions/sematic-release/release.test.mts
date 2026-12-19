@@ -284,6 +284,33 @@ for (const uploadAssets of [true, false]) {
   });
 }
 
+test('repository release notes preserve visible types and hide internal changes except breaking notes', async function (t) {
+  const f = fixture(t);
+  const { release: { plugins } } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const [, pluginConfig] = plugins.find(function ([name]: [string]) {
+    return name === '@semantic-release/release-notes-generator';
+  });
+  const { generateNotes } = await import('@semantic-release/release-notes-generator');
+  const visibleTypes = ['feat', 'fix', 'perf', 'revert', 'chore(deps)'];
+  const hiddenTypes = ['docs', 'style', 'chore', 'refactor', 'test', 'build', 'ci'];
+  const messages = [
+    ...visibleTypes.map(function (type) { return `${type}: visible ${type} change`; }),
+    ...hiddenTypes.map(function (type) { return `${type}: internal ${type} change`; }),
+    'docs!: incompatible documentation\n\nBREAKING CHANGE: new documented contract',
+  ];
+  const notes = await generateNotes(pluginConfig, {
+    cwd: f.workspace,
+    options: { repositoryUrl: 'https://github.com/valomedia/github-workflows.git' },
+    commits: messages.map(function (message, index) { return { message, hash: String(index).padStart(40, '0') }; }),
+    lastRelease: { gitTag: 'v1.0.0' },
+    nextRelease: { version: '2.0.0', gitTag: 'v2.0.0' },
+  });
+  for (const type of visibleTypes) assert.ok(notes.includes(`visible ${type} change`), notes);
+  for (const type of hiddenTypes) assert.ok(!notes.includes(`internal ${type} change`), notes);
+  assert.match(notes, /Dependencies/);
+  assert.match(notes, /new documented contract/);
+});
+
 test('missing archives fail before semantic-release can tag a release', function (t) {
   const f = fixture(t);
   file(f.root, 'build.zip');
