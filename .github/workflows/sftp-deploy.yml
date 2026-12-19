@@ -1,0 +1,172 @@
+name: SFTP deploy
+
+on:
+  workflow_call:
+    inputs:
+      deploy-head:
+        description: Deploy default-branch HEAD instead of its nearest reachable tag. HEAD requires successful CI.
+        required: false
+        type: boolean
+        default: false
+      ci-workflow:
+        description: Caller workflow filename or ID whose latest run must have succeeded for the selected HEAD SHA.
+        required: false
+        type: string
+        default: ci.yml
+      node-version:
+        description: Node.js version used to build the deployable directory.
+        required: false
+        type: string
+        # renovate: datasource=node-version depName=node versioning=node
+        default: '26'
+      build-command:
+        description: Command that creates the deployable directory. Must not be empty.
+        required: false
+        type: string
+        default: npm run build
+      dist-path:
+        description: Build output directory inside the caller's repository, not its root. Symlinks are not allowed.
+        required: false
+        type: string
+        default: dist
+      sftp-host:
+        description: SFTP host. Defaults to the SFTP_HOST secret when omitted.
+        required: false
+        type: string
+        default: ''
+      sftp-port:
+        description: SFTP port.
+        required: false
+        type: string
+        default: '22'
+      sftp-username:
+        description: SFTP username. Defaults to the SFTP_USERNAME secret when omitted.
+        required: false
+        type: string
+        default: ''
+      sftp-remote-path:
+        description: Dedicated remote directory to mirror, deleting obsolete files. Defaults to SFTP_REMOTE_PATH.
+        required: false
+        type: string
+        default: ''
+      concurrency-group:
+        description: Override only for independent destinations. Calls deploying to the same destination must share a group.
+        required: false
+        type: string
+        default: ''
+    secrets:
+      SFTP_HOST:
+        description: SFTP host when not passed as an input.
+        required: false
+      SFTP_USERNAME:
+        description: SFTP username when not passed as an input.
+        required: false
+      SFTP_PASSWORD:
+        description: SFTP password. Not required when SFTP_PRIVATE_KEY is provided.
+        required: false
+      SFTP_PRIVATE_KEY:
+        description: Unencrypted SFTP private key. Not required when SFTP_PASSWORD is provided.
+        required: false
+      SFTP_REMOTE_PATH:
+        description: Dedicated remote directory when not passed as an input.
+        required: false
+      SFTP_KNOWN_HOSTS:
+        description: Trusted OpenSSH known_hosts entries for this host and port, verified out of band.
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  # Serialize both modes and never cancel an upload to start another one.
+  group: ${{ inputs.concurrency-group || 'sftp-deploy' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      WORKFLOW_TOOLS: ${{ github.workspace }}/.sftp-deploy-tools
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      CI_WORKFLOW: ${{ inputs.ci-workflow }}
+      DEPLOY_HEAD: ${{ inputs.deploy-head }}
+
+    steps:
+      - name: Validate deployment invocation
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DEFAULT_BRANCH" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" || ( "$GITHUB_EVENT_NAME" != schedule && "$GITHUB_EVENT_NAME" != workflow_dispatch ) ]]; then
+            echo '::error::Call this workflow from schedule or workflow_dispatch on the default branch.'
+            exit 1
+          fi
+          if [[ -z "${BUILD_COMMAND//[[:space:]]/}" ]]; then
+            echo '::error::build-command must not be empty.'
+            exit 1
+          fi
+
+      - name: Check out default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .sftp-deploy-tools
+          persist-credentials: false
+
+      - name: Set up deployment Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Select deployment commit and verify CI
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$WORKFLOW_TOOLS/actions/sftp-deploy/deploy.mts" select
+
+      - name: Set up build Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --include=dev
+
+      - name: Build
+        run: ${{ inputs.build-command }}
+
+      - name: Install lftp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lftp
+
+      - name: Deploy to SFTP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ steps.source.outputs.sha }}
+          DEPLOY_TAG: ${{ steps.source.outputs.tag }}
+          DEPLOY_NODE: ${{ steps.source.outputs.node }}
+          LOCAL_PATH: ${{ inputs.dist-path }}
+          SFTP_HOST: ${{ inputs.sftp-host || secrets.SFTP_HOST }}
+          SFTP_PORT: ${{ inputs.sftp-port }}
+          SFTP_USERNAME: ${{ inputs.sftp-username || secrets.SFTP_USERNAME }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }}
+          SFTP_PRIVATE_KEY: ${{ secrets.SFTP_PRIVATE_KEY }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
+          REMOTE_PATH: ${{ inputs.sftp-remote-path || secrets.SFTP_REMOTE_PATH }}
+        # Keep the helper runtime independent of the caller's build Node.js version.
+        run: '"$DEPLOY_NODE" "$WORKFLOW_TOOLS/actions/sftp-deploy/deploy.mts" deploy'
