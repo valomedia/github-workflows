@@ -7,7 +7,7 @@
 /**
  * Publish GitHub-only releases using this workflow's locked tooling,
  * independently of the caller's semantic-release configuration.
- * Run with Node 24 after the workflow has verified CI and built the release.
+ * Run with Node 26.13.0 or newer after the workflow has verified CI and built the release.
  * Archive uploads are optional.
  */
 import { execFileSync } from 'node:child_process';
