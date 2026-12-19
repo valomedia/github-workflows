@@ -114,7 +114,7 @@ it fails rather than switching to an unverified commit;
 start another run after CI passes for the new SHA.
 Concurrency protects an active release from cancellation.
 GitHub keeps at most one pending run, replacing it when a newer invocation arrives.
-`scheduled-sftp-release.yml` remains available separately; this workflow does not deploy to SFTP.
+Use `sftp-deploy.yml` separately to deploy a release to SFTP.
 
 Example caller, stored in the consuming repository's `.github/workflows/cd.yml`:
 
@@ -144,6 +144,125 @@ jobs:
 The repository's default branch must be `main` for the scheduled invocation.
 For a manual invocation, select `main` in the dispatch dialog.
 Omit the three `release-*` inputs when release tests are not needed.
+
+## `sftp-deploy.yml`
+
+Builds and deploys an existing tag by default;
+set `deploy-head: true` to deploy the current HEAD of the caller's default branch instead.
+It does not create tags or GitHub releases, upload assets, or run semantic-release.
+Call it from `schedule` or `workflow_dispatch` on the default branch,
+with `actions: read` and `contents: read` permissions.
+The branch need not be named `main`.
+
+The workflow captures default-branch HEAD when checking out the repository,
+not the older event SHA of a queued run.
+Tagged mode selects Git's nearest reachable tag using `git describe --tags --abbrev=0`,
+including annotated and lightweight tags.
+This is ancestry-based, not sorted by version number or tag timestamp;
+a tag on an unrelated branch is not selected.
+No reachable tag is an error, not a fallback to HEAD.
+It builds the tag's exact commit and does not require CI or release assets.
+
+HEAD mode requires the latest `ci-workflow` run for that exact SHA and default branch
+to have completed successfully in the calling repository.
+Missing, pending, failed, cancelled, PR, or inaccessible CI fails before dependency installation.
+The workflow does not wait for CI.
+Both modes install with `npm ci --include=dev` and run `build-command`.
+Immediately before upload it verifies the checkout and remote ref again,
+and rechecks CI in HEAD mode.
+An advanced HEAD or moved tag fails rather than deploying a different commit.
+A tagged deployment remains pinned if a newer release appears during its build.
+
+| Input | What it does | Default |
+| --- | --- | --- |
+| `deploy-head` | Deploy default-branch HEAD instead of its nearest reachable tag | `false` |
+| `ci-workflow` | Caller CI workflow filename or ID used for HEAD deployments | `ci.yml` |
+| `node-version` | Node.js used for the build | Newest Node LTS |
+| `build-command` | Produces the deployable directory; must not be empty | `npm run build` |
+| `dist-path` | Build output directory inside the caller's repository | `dist` |
+| `sftp-host` | Server hostname, IPv4 address, or bracketed IPv6 address | `SFTP_HOST` secret |
+| `sftp-port` | Server port | `22` |
+| `sftp-username` | Server username | `SFTP_USERNAME` secret |
+| `sftp-remote-path` | Dedicated remote directory to mirror | `SFTP_REMOTE_PATH` secret |
+| `concurrency-group` | Override only for independent deployment destinations | `sftp-deploy` |
+
+Pass these secrets explicitly or with `secrets: inherit`:
+
+- `SFTP_KNOWN_HOSTS` **(required)**: trusted OpenSSH `known_hosts` entries,
+  verified with the server administrator or another trusted channel.
+  Nonstandard ports use `[hostname]:port` entries.
+  Do not trust an unverified `ssh-keyscan` result obtained during deployment.
+- `SFTP_PASSWORD` or `SFTP_PRIVATE_KEY`: at least one is required.
+  Private keys must be unencrypted; key passphrases are not supported.
+- `SFTP_HOST`, `SFTP_USERNAME`, and `SFTP_REMOTE_PATH`:
+  used when the corresponding input is omitted.
+
+SFTP credentials are supplied only to the deployment step.
+Host-key checking is strict, and temporary keys are removed after success or failure.
+Reserve `.sftp-deploy-tools` for this workflow's pinned helper checkout.
+`dist-path` must contain deployable files and cannot select the repository root,
+Git metadata, workflow tools, symlinks, or special files.
+Remote paths must be filesystem paths, not URLs.
+Path checks are syntactic: they reject root paths and dot, traversal, or tilde forms,
+but do not identify absolute home directories (such as `/home/deploy`) or resolve remote symlink aliases.
+Confirm the destination resolves to a directory dedicated to this deployment,
+not a home directory or one shared with other applications.
+
+**Deployment deletes obsolete remote files.**
+It uploads with lftp's reverse mirror, `--transfer-all`, and the `(^|/)\.ht` exclusion.
+Every deployable file is transferred, even if its size and timestamp match the remote file
+or its timestamp is older, so stale content cannot retain references to assets deleted during cleanup.
+This uses more bandwidth than an incremental mirror.
+After a successful upload, it deletes obsolete entries individually and removes only empty directories.
+This preserves `.ht`-prefixed files and directories at every depth,
+such as `.htaccess` and `subdir/.htaccess`, rather than uploading or deleting them.
+Protected descendants and their ancestor directories survive even when absent from the build;
+unprotected obsolete siblings are still deleted.
+File/directory type conflicts fail before upload instead of recursively replacing remote directories.
+Resolve those conflicts on the server before retrying, preserving any server-managed configuration.
+Incomplete or unsafe remote listings fail before upload or deletion.
+Hidden files not excluded are uploaded too; select only output intended for publication.
+Mirroring is not atomic: an error, timeout, or manual cancellation can leave a partially updated site.
+Runs share non-cancelling concurrency across both modes;
+calls targeting the same destination must use the same group.
+Repeated invocations rebuild and deploy again.
+
+Example caller, stored in the consuming repository's `.github/workflows/deploy.yml`:
+
+```yaml
+name: Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      deploy-head:
+        description: Deploy default-branch HEAD instead of the latest tag
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  deploy:
+    # Replace <full-commit-sha> with the commit of a released workflow version.
+    uses: valomedia/github-workflows/.github/workflows/sftp-deploy.yml@<full-commit-sha>
+    with:
+      deploy-head: ${{ inputs.deploy-head }}
+      ci-workflow: ci.yml
+      dist-path: dist
+    secrets:
+      SFTP_HOST: ${{ secrets.SFTP_HOST }}
+      SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+      SFTP_PRIVATE_KEY: ${{ secrets.SFTP_PRIVATE_KEY }}
+      SFTP_REMOTE_PATH: ${{ secrets.SFTP_REMOTE_PATH }}
+      SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
+```
+
+Select the default branch in the dispatch dialog.
+For scheduled deployments, omit the caller's `deploy-head` expression to use tagged mode,
+or pass a fixed boolean.
+Schedule deployment after release publication, or dispatch it when the desired tag exists.
 
 ## `android-ci.yml`
 

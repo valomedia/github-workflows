@@ -33,5 +33,10 @@ jobs:
       - name: Install dependencies
         run: npm ci --include=dev --ignore-scripts
 
+      - name: Install lftp and SFTP server for mirror tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lftp openssh-sftp-server
+
       - name: Test shared workflow scripts
         run: npm run test
