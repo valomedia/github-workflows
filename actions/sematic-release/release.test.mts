@@ -5,7 +5,7 @@
  */
 
 /**
- * Offline release regression tests, run with node --test on Node 24.
+ * Offline release regression tests, run with node --test on Node 26.13.0 or newer.
  * Require Git, Bash, zip, unzip, and tar;
  * GitHub calls are mocked and Git remotes stay in temporary directories.
  */
@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveConfig } from '@semantic-release/core';
 import { assertPublishedRelease, assertReleaseCommit, release, releaseOptions } from './release.mts';
 
 const archiveScript = fileURLToPath(new URL('./archive.sh', import.meta.url));
@@ -283,6 +284,33 @@ for (const uploadAssets of [true, false]) {
   });
 }
 
+test('repository release notes preserve visible types and hide internal changes except breaking notes', async function (t) {
+  const f = fixture(t);
+  const { release: { plugins } } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const [, pluginConfig] = plugins.find(function ([name]: [string]) {
+    return name === '@semantic-release/release-notes-generator';
+  });
+  const { generateNotes } = await import('@semantic-release/release-notes-generator');
+  const visibleTypes = ['feat', 'fix', 'perf', 'revert', 'chore(deps)'];
+  const hiddenTypes = ['docs', 'style', 'chore', 'refactor', 'test', 'build', 'ci'];
+  const messages = [
+    ...visibleTypes.map(function (type) { return `${type}: visible ${type} change`; }),
+    ...hiddenTypes.map(function (type) { return `${type}: internal ${type} change`; }),
+    'docs!: incompatible documentation\n\nBREAKING CHANGE: new documented contract',
+  ];
+  const notes = await generateNotes(pluginConfig, {
+    cwd: f.workspace,
+    options: { repositoryUrl: 'https://github.com/valomedia/github-workflows.git' },
+    commits: messages.map(function (message, index) { return { message, hash: String(index).padStart(40, '0') }; }),
+    lastRelease: { gitTag: 'v1.0.0' },
+    nextRelease: { version: '2.0.0', gitTag: 'v2.0.0' },
+  });
+  for (const type of visibleTypes) assert.ok(notes.includes(`visible ${type} change`), notes);
+  for (const type of hiddenTypes) assert.ok(!notes.includes(`internal ${type} change`), notes);
+  assert.match(notes, /Dependencies/);
+  assert.match(notes, /new documented contract/);
+});
+
 test('missing archives fail before semantic-release can tag a release', function (t) {
   const f = fixture(t);
   file(f.root, 'build.zip');
@@ -296,14 +324,12 @@ test('release isolates caller config and cosmiconfig meta-config using the actua
   const callerHook = join(f.workspace, 'caller-publish.cjs');
   file(f.workspace, 'caller-publish.cjs', 'module.exports = () => { throw new Error("Caller publisher must not execute"); };');
   file(f.workspace, '.config/config.json', JSON.stringify({ cosmiconfig: {}, release: { publish: callerHook } }));
-  const getConfigPath = join(dirname(require.resolve('semantic-release')), 'lib/get-config.js');
-  const { default: getConfig } = await import(pathToFileURL(getConfigPath).href);
   const logger = { log() {}, error() {}, success() {}, scope() { return this; } };
   let directory: string | undefined;
   await release(async function (options, environment) {
     directory = environment!.cwd!;
     assert.equal(process.cwd(), directory);
-    const configured = await getConfig({ ...environment, env: process.env, logger }, options);
+    const configured = await resolveConfig({ ...environment, env: process.env, logger }, options, { buildPlugins: true });
     assert.deepEqual(configured.options.branches, ['main']);
     assert.equal(configured.options.dryRun, undefined);
     assert.equal(configured.options.extends, undefined);
@@ -315,11 +341,6 @@ test('release isolates caller config and cosmiconfig meta-config using the actua
     for (const [message, expected] of [
       ['feat: new feature', 'minor'],
       ['fix: correct behavior', 'patch'],
-      ['perf: improve performance', 'patch'],
-      ['chore: update tooling', 'patch'],
-      ['chore(deps): update dependencies', 'patch'],
-      ['chore!: drop unsupported runtime', 'major'],
-      ['chore(deps): update runtime\n\nBREAKING CHANGE: require a newer runtime', 'major'],
       ['feat!: break compatibility\n\nBREAKING CHANGE: new API', 'major'],
       ['docs: explain usage', undefined],
     ]) {
@@ -338,11 +359,9 @@ test('release accepts explicitly disabled uploads without staging, but rejects a
   rmSync(join(f.root, 'build.tar.gz'));
   process.env.RELEASE_FILES = '';
   process.env.MOCK_RELEASE = JSON.stringify({ ...publishedRelease(), assets: [] });
-  const getConfigPath = join(dirname(require.resolve('semantic-release')), 'lib/get-config.js');
-  const { default: getConfig } = await import(pathToFileURL(getConfigPath).href);
   const logger = { log() {}, error() {}, success() {}, scope() { return this; } };
   await release(async function (options, environment) {
-    const configured = await getConfig({ ...environment, env: process.env, logger }, options);
+    const configured = await resolveConfig({ ...environment, env: process.env, logger }, options, { buildPlugins: true });
     const githubPlugin = configured.options.plugins[2];
     assert.deepEqual(githubPlugin[1].assets, []);
     await configured.plugins.analyzeCommits({

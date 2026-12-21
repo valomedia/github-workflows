@@ -87,8 +87,7 @@ Only select output intended for publication, including any hidden files and scre
 The workflow uses its own locked semantic-release tooling and release runtime,
 not the caller's release dependencies or configuration.
 Conventional Commits determine the next version and release notes:
-`fix:`, `perf:`, and `chore:` (including scoped chores such as `chore(deps):`) produce patches,
-`feat:` a minor, and breaking changes a major, including breaking chores.
+`fix:` and `perf:` produce patches, `feat:` a minor, and breaking changes a major.
 Tags use `v<version>`; the caller's `package.json` version is not used or changed.
 It publishes on GitHub only, not npm, and does not comment on or label issues or PRs.
 No release-worthy commits is a successful no-op after the CI, release tests, and build checks,
