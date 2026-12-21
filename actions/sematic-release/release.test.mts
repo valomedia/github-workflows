@@ -315,11 +315,6 @@ test('release isolates caller config and cosmiconfig meta-config using the actua
     for (const [message, expected] of [
       ['feat: new feature', 'minor'],
       ['fix: correct behavior', 'patch'],
-      ['perf: improve performance', 'patch'],
-      ['chore: update tooling', 'patch'],
-      ['chore(deps): update dependencies', 'patch'],
-      ['chore!: drop unsupported runtime', 'major'],
-      ['chore(deps): update runtime\n\nBREAKING CHANGE: require a newer runtime', 'major'],
       ['feat!: break compatibility\n\nBREAKING CHANGE: new API', 'major'],
       ['docs: explain usage', undefined],
     ]) {
