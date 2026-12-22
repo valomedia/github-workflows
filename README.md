@@ -166,18 +166,18 @@ HEAD mode requires the latest `ci-workflow` run for that exact SHA and default b
 to have completed successfully in the calling repository.
 Missing, pending, failed, cancelled, PR, or inaccessible CI fails before dependency installation.
 The workflow does not wait for CI.
-Both modes install with `npm ci --include=dev` and run `build-command`.
-Immediately before upload it verifies the checkout and remote ref again,
-and rechecks CI in HEAD mode.
-An advanced HEAD or moved tag fails rather than deploying a different commit.
-A tagged deployment remains pinned if a newer release appears during its build.
+CI is checked once, before installing dependencies or building; tagged mode does not check CI.
+The selected SHA is pinned by detaching the checkout there,
+and both modes install with `npm ci --include=dev` and run `build-command` on that commit.
+Later default-branch advances, tag moves, or CI changes during the build are ignored:
+the deployment uploads the SHA it started with.
 
 | Input | What it does | Default |
 | --- | --- | --- |
 | `deploy-head` | Deploy default-branch HEAD instead of its nearest reachable tag | `false` |
 | `ci-workflow` | Caller CI workflow filename or ID used for HEAD deployments | `ci.yml` |
 | `node-version` | Node.js used for the build | Newest Node LTS |
-| `build-command` | Produces the deployable directory; must not be empty | `npm run build` |
+| `build-command` | Produces the deployable directory | `npm run build` |
 | `dist-path` | Build output directory inside the caller's repository | `dist` |
 | `concurrency-group` | Override only for independent deployment destinations | `sftp-deploy` |
 
@@ -204,14 +204,16 @@ Private keys must be unencrypted; key passphrases are not supported.
 
 SFTP credentials are supplied only to the deployment step.
 Host-key checking is strict, and temporary keys are removed after success or failure.
+The workflow trusts the supplied inputs, variables, and secrets and does not validate their formats;
+operators must provide valid settings.
+Supply `SFTP_REMOTE_PATH` as a filesystem path, not a URL,
+and verify it resolves to a directory dedicated to this deployment,
+not a home directory or one shared with other applications.
+Values are quoted before reaching lftp or its SSH command, and control characters are rejected.
 Reserve `.sftp-deploy-tools` for this workflow's pinned helper checkout.
+The build output is still checked:
 `dist-path` must contain deployable files and cannot select the repository root,
 Git metadata, workflow tools, symlinks, or special files.
-Remote paths must be filesystem paths, not URLs.
-Path checks are syntactic: they reject root paths and dot, traversal, or tilde forms,
-but do not identify absolute home directories (such as `/home/deploy`) or resolve remote symlink aliases.
-Confirm the destination resolves to a directory dedicated to this deployment,
-not a home directory or one shared with other applications.
 
 **Deployment deletes obsolete remote files.**
 It uploads with lftp's reverse mirror, `--transfer-all`, and the `(^|/)\.ht` exclusion.

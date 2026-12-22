@@ -6,6 +6,7 @@
 
 /**
  * Select an immutable caller commit, then mirror its build to a verified SFTP host.
+ * Workflow inputs, variables, and secrets are trusted; only build output and remote state are checked.
  * Run the select and deploy commands in the caller checkout with the workflow's Node.js runtime.
  * No release tooling, dependencies, tags, or GitHub releases are created here.
  */
@@ -17,13 +18,6 @@ import { fileURLToPath } from 'node:url';
 /** Run a read-only GitHub API query using the workflow's scoped GH_TOKEN. */
 function api<T>(path: string, fields: string[] = []): T {
   return JSON.parse(execFileSync('gh', ['api', '--method', 'GET', path, ...fields], { encoding: 'utf8' }));
-}
-
-/** Require a nonempty environment setting without printing its potentially secret value. */
-function required(name: string): string {
-  const value = process.env[name];
-  if (!value?.trim()) throw new Error(`${name} must not be empty.`);
-  return value;
 }
 
 /** Resolve a revision to its immutable commit in the caller's checkout. */
@@ -54,48 +48,19 @@ export function verifyCI(repository: string, branch: string, sha: string, workfl
 /**
  * Select the checked-out default-branch HEAD or its nearest reachable Git tag.
  * Fail without a tag in release mode; never fall back to HEAD.
- * Verify HEAD's CI before installing caller dependencies and detach at the selected SHA.
- * Return the helper runtime path so deploy can use it after build Node.js changes.
+ * Check HEAD's CI once, before installing caller dependencies, then detach at the selected SHA.
+ * The deployment stays pinned to that SHA even if the branch, tag, or CI change later.
+ * Output the helper runtime path so deploy can use it after build Node.js changes.
  */
 export function select(): void {
-  const branch = required('DEFAULT_BRANCH');
-  if (!['schedule', 'workflow_dispatch'].includes(required('GITHUB_EVENT_NAME')) ||
-      required('GITHUB_REF') !== `refs/heads/${branch}`) {
-    throw new Error('Call this workflow from schedule or workflow_dispatch on the default branch.');
-  }
-  const mode = required('DEPLOY_HEAD');
-  if (!['true', 'false'].includes(mode)) throw new Error('DEPLOY_HEAD must be true or false.');
+  const branch = process.env.DEFAULT_BRANCH!;
   const head = commit('HEAD');
-  const tag = mode === 'true' ? '' : execFileSync('git', ['describe', '--tags', '--abbrev=0', head], { encoding: 'utf8' }).trim();
+  const tag = process.env.DEPLOY_HEAD === 'true' ? '' : execFileSync('git', ['describe', '--tags', '--abbrev=0', head], { encoding: 'utf8' }).trim();
   const sha = tag ? commit(`refs/tags/${tag}`) : head;
-  if (mode === 'true') verifyCI(required('GITHUB_REPOSITORY'), branch, sha, required('CI_WORKFLOW'));
+  if (!tag) verifyCI(process.env.GITHUB_REPOSITORY!, branch, sha, process.env.CI_WORKFLOW!);
   execFileSync('git', ['checkout', '--detach', sha], { stdio: 'inherit' });
-  appendFileSync(required('GITHUB_OUTPUT'), `sha=${sha}\ntag=${tag}\nnode=${process.execPath}\n`);
+  appendFileSync(process.env.GITHUB_OUTPUT!, `sha=${sha}\ntag=${tag}\nnode=${process.execPath}\n`);
   console.log(`Selected ${tag || branch} at ${sha}.`);
-}
-
-/**
- * Revalidate the checkout and remote ref immediately before credentials are used.
- * HEAD deployments also recheck CI and fail if the default branch advanced during the build.
- * A tagged deployment stays pinned even if newer releases appear during the build.
- */
-export function verifySource(): void {
-  const sha = required('DEPLOY_SHA');
-  if (!/^[0-9a-f]{40}$/.test(sha) || commit('HEAD') !== sha) {
-    throw new Error('The selected deployment commit changed during the build.');
-  }
-  const repository = required('GITHUB_REPOSITORY');
-  const branch = required('DEFAULT_BRANCH');
-  const tag = process.env.DEPLOY_TAG || '';
-  const head = required('DEPLOY_HEAD') === 'true';
-  if (head === Boolean(tag)) throw new Error('Deployment mode and selected tag disagree.');
-  const ref = head ? `heads/${branch}` : `tags/${tag}`;
-  // Commit responses include patches; filter in gh before Node captures its bounded stdout.
-  const remote = api<{ sha: string }>(`repos/${repository}/commits/${encodeURIComponent(`refs/${ref}`)}`, [
-    '--jq', '{sha: .sha}',
-  ]);
-  if (remote.sha !== sha) throw new Error('The deployment ref changed during the build; start a new deployment.');
-  if (head) verifyCI(repository, branch, sha, required('CI_WORKFLOW'));
 }
 
 /** Reject control characters before a value enters lftp's command language. */
@@ -197,30 +162,21 @@ export function cleanupCommands(local: string, listing: string): string[] {
 
 /**
  * Mirror the selected build with strict host verification and bounded network retries.
+ * Trust the supplied connection settings; they are only quoted for lftp and the SSH command.
  * Delete obsolete remote files, preserving .ht-prefixed entries; the mirror is not atomic.
  * Keep passwords out of command text and remove temporary keys on completion or exceptions.
  * Forced process termination may bypass cleanup.
  */
 export function deploy(): void {
-  verifySource();
-  const local = deploymentDirectory(required('GITHUB_WORKSPACE'), required('LOCAL_PATH'));
-  const host = singleLine(required('SFTP_HOST'));
-  if (!/^(?:[a-zA-Z0-9][a-zA-Z0-9.-]*|\[[a-fA-F0-9:]+\])$/.test(host)) throw new Error('SFTP_HOST must be a hostname, IPv4 address, or bracketed IPv6 address.');
-  const port = required('SFTP_PORT');
-  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error('SFTP_PORT must be between 1 and 65535.');
-  const username = singleLine(required('SFTP_USERNAME'));
-  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/.test(username)) throw new Error('SFTP_USERNAME contains unsupported characters.');
-  const remote = singleLine(required('REMOTE_PATH')).replace(/\/+$/, '');
-  // lftp accepts URLs as mirror targets, which would bypass the pinned SFTP connection.
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(remote)) throw new Error('REMOTE_PATH must be a filesystem path, not a URL.');
-  if (!remote || remote.split('/').some(part => ['.', '..', '~'].includes(part)) || /^[-~]/.test(remote)) {
-    throw new Error('REMOTE_PATH must name a dedicated directory, not a root, dot, traversal, or tilde path.');
-  }
+  const local = deploymentDirectory(process.env.GITHUB_WORKSPACE!, process.env.LOCAL_PATH!);
+  const host = process.env.SFTP_HOST!;
+  const port = process.env.SFTP_PORT!;
+  const username = process.env.SFTP_USERNAME!;
+  const remote = process.env.REMOTE_PATH!.replace(/\/+$/, '');
   const password = process.env.SFTP_PASSWORD || '';
   const key = process.env.SFTP_PRIVATE_KEY || '';
-  if (!password && !key) throw new Error('Provide SFTP_PASSWORD or SFTP_PRIVATE_KEY.');
-  const knownHosts = required('SFTP_KNOWN_HOSTS');
-  const temporary = mkdtempSync(join(required('RUNNER_TEMP'), 'sftp-deploy-'));
+  const knownHosts = process.env.SFTP_KNOWN_HOSTS!;
+  const temporary = mkdtempSync(join(process.env.RUNNER_TEMP!, 'sftp-deploy-'));
   try {
     const hostsPath = join(temporary, 'known_hosts');
     writeFileSync(hostsPath, `${knownHosts.trim()}\n`, { mode: 0o600 });
@@ -238,7 +194,7 @@ export function deploy(): void {
       'set net:timeout 30',
       'set sftp:auto-confirm no',
       `set sftp:connect-program ${lftpQuote(ssh.map(shellQuote).join(' '))}`,
-      `open --env-password --user ${lftpQuote(username)} --port ${port} ${lftpQuote(`sftp://${host}`)}`,
+      `open --env-password --user ${lftpQuote(username)} --port ${lftpQuote(port)} ${lftpQuote(`sftp://${host}`)}`,
     ];
     const env = { ...process.env, LFTP_PASSWORD: password };
     // lftp's mkdir -p can fail for an existing directory.

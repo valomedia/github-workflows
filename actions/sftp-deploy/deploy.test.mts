@@ -52,16 +52,7 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.MOCK_CALLS, JSON.stringify(args) + '\\n');
 if (process.env.MOCK_API_FAILURE === 'true') process.exit(1);
-const endpoint = args.find(arg => arg.includes('/commits/'));
-if (endpoint) {
-  const refs = JSON.parse(process.env.MOCK_REMOTE_REFS || '{}');
-  const commit = process.env.MOCK_COMMIT_RESPONSE ? JSON.parse(fs.readFileSync(process.env.MOCK_COMMIT_RESPONSE, 'utf8')) :
-    {sha: refs[endpoint] || process.env.MOCK_REMOTE_SHA};
-  const query = args.indexOf('--jq');
-  if (query >= 0 && args[query + 1] !== '{sha: .sha}') throw new Error('Unexpected commit query');
-  process.stdout.write(JSON.stringify(query < 0 ? commit : {sha: commit.sha}));
-}
-else process.stdout.write(fs.readFileSync(process.env.MOCK_RESPONSE));
+process.stdout.write(fs.readFileSync(process.env.MOCK_RESPONSE));
 `);
   writeFileSync(join(bin, 'lftp'), `#!${process.execPath}
 const fs = require('node:fs');
@@ -102,17 +93,27 @@ if (process.env.MOCK_REAL_LFTP) {
     ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_WORKSPACE: workspace,
     GITHUB_REPOSITORY: 'example/site', GITHUB_REF: 'refs/heads/production', GITHUB_EVENT_NAME: 'workflow_dispatch',
     DEFAULT_BRANCH: 'production', DEPLOY_HEAD: 'true', CI_WORKFLOW: 'ci.yml', GITHUB_OUTPUT: output,
-    DEPLOY_SHA: sha, DEPLOY_TAG: '', RUNNER_TEMP: temporary, LOCAL_PATH: 'dist',
+    RUNNER_TEMP: temporary, LOCAL_PATH: 'dist',
     SFTP_HOST: 'sftp.example.invalid', SFTP_PORT: '22', SFTP_USERNAME: 'site',
     SFTP_PASSWORD: 'password,"\\$`\nnot-a-command', SFTP_PRIVATE_KEY: '',
     SFTP_KNOWN_HOSTS: 'sftp.example.invalid ssh-ed25519 mock-host-key', REMOTE_PATH: '/srv/site',
-    MOCK_CALLS: calls, MOCK_RESPONSE: response, MOCK_SFTP: sftp, MOCK_REMOTE_SHA: sha,
+    MOCK_CALLS: calls, MOCK_RESPONSE: response, MOCK_SFTP: sftp,
   };
   function run(command: string, overrides: Record<string, string> = {}) {
     return spawnSync(process.execPath, [helper, command], { cwd: workspace, encoding: 'utf8', env: { ...env, ...overrides } });
   }
   function setCI(runs: unknown[]) { writeFileSync(response, JSON.stringify({ workflow_runs: runs })); }
-  return { root, workspace, temporary, git, sha, output, calls, response, sftp, success, env, run, setCI };
+  /** Run select first, as the workflow does, so deploy starts from the detached selected commit. */
+  function selectFirst(head: boolean) {
+    if (!head) git('tag', 'v1.0.0');
+    const result = run('select', { DEPLOY_HEAD: String(head) });
+    assert.equal(result.status, 0, result.stderr);
+    return git('rev-parse', 'HEAD');
+  }
+  function ghCalls(): string[][] {
+    return existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+  }
+  return { selectFirst, ghCalls, root, workspace, temporary, git, sha, output, calls, response, sftp, success, env, run, setCI };
 }
 
 /** Assert a child failed for the intended guard rather than an unrelated runtime error. */
@@ -163,13 +164,8 @@ test('release mode fails without a reachable tag instead of deploying HEAD', t =
   assert.equal(existsSync(f.output), false);
 });
 
-test('selection rejects unsupported events, non-default refs, invalid flags, and unavailable CI', t => {
+test('selection fails closed when CI is unavailable', t => {
   const f = fixture(t);
-  for (const event of ['pull_request', 'pull_request_target', 'push', 'release']) {
-    fails(f.run('select', { GITHUB_EVENT_NAME: event }), /schedule or workflow_dispatch/);
-  }
-  fails(f.run('select', { GITHUB_REF: 'refs/heads/feature' }), /default branch/);
-  fails(f.run('select', { DEPLOY_HEAD: 'yes' }), /true or false/);
   fails(f.run('select', { MOCK_API_FAILURE: 'true' }), /Command failed: gh/);
   assert.equal(existsSync(f.output), false);
 });
@@ -189,72 +185,27 @@ test('HEAD CI fails closed on missing, pending, failed, cancelled, wrong-SHA, wr
   assert.equal(existsSync(f.output), false);
 });
 
-test('deployment rechecks HEAD freshness, checkout identity, latest CI, and API availability', t => {
-  const f = fixture(t);
-  fails(f.run('deploy', { MOCK_REMOTE_SHA: 'a'.repeat(40) }), /ref changed/);
-  fails(f.run('deploy', { DEPLOY_SHA: 'b'.repeat(40) }), /commit changed/);
-  f.setCI([{ ...f.success, status: 'in_progress', conclusion: null }]);
-  fails(f.run('deploy'), /must have completed successfully/);
-  fails(f.run('deploy', { MOCK_API_FAILURE: 'true' }), /Command failed: gh/);
-  assert.equal(existsSync(f.sftp), false);
-});
-
-test('tagged deployment revalidates the tag without requiring CI or creating a release', t => {
-  const f = fixture(t);
-  f.git('tag', 'v1.0.0');
-  f.setCI([]);
-  const result = f.run('deploy', { DEPLOY_HEAD: 'false', DEPLOY_TAG: 'v1.0.0' });
-  assert.equal(result.status, 0, result.stderr);
-  const calls = readFileSync(f.calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(calls.length, 1);
-  assert.ok(calls[0].includes('repos/example/site/commits/refs%2Ftags%2Fv1.0.0'));
-  fails(f.run('deploy', { DEPLOY_HEAD: 'false', DEPLOY_TAG: 'v1.0.0', MOCK_REMOTE_SHA: 'c'.repeat(40) }), /ref changed/);
-  fails(f.run('deploy', { DEPLOY_HEAD: 'false', DEPLOY_TAG: '' }), /mode and selected tag disagree/);
-});
-
 for (const head of [true, false]) {
-  test(`${head ? 'HEAD' : 'tagged'} revalidation filters oversized commit responses before capturing stdout`, t => {
+  test(`${head ? 'HEAD' : 'tagged'} deployment keeps the initially selected commit and makes no GitHub calls`, t => {
     const f = fixture(t);
-    const path = join(f.root, 'commit.json');
-    const commit = { sha: f.sha, files: [{ filename: 'large.txt', patch: 'x'.repeat(1_200_000) }] };
-    const response = JSON.stringify(commit);
-    assert.ok(Buffer.byteLength(response) > 1024 * 1024);
-    writeFileSync(path, response);
-    const overrides = { DEPLOY_HEAD: String(head), DEPLOY_TAG: head ? '' : 'v1.0.0', MOCK_COMMIT_RESPONSE: path };
-    const result = f.run('deploy', overrides);
+    const selected = f.selectFirst(head);
+    assert.equal(selected, f.sha);
+    assert.equal(f.ghCalls().length, head ? 1 : 0, head ? 'HEAD CI is checked exactly once' : 'tagged mode checks no CI');
+    assert.throws(() => f.git('symbolic-ref', '--quiet', 'HEAD'), 'selection must detach the checkout');
+    // Advance refs without touching the detached checkout, as a remote push during the build would.
+    const newer = f.git('commit-tree', 'HEAD^{tree}', '-p', selected, '-m', 'advanced during build');
+    f.git('update-ref', 'refs/heads/production', newer, selected);
+    if (!head) f.git('tag', '-f', 'v1.0.0', newer);
+    f.setCI([{ ...f.success, head_sha: newer, conclusion: 'failure' }]);
+    const result = f.run('deploy', { DEPLOY_HEAD: String(head), MOCK_API_FAILURE: 'true' });
     assert.equal(result.status, 0, result.stderr);
+    assert.equal(f.git('rev-parse', 'HEAD'), selected);
+    assert.notEqual(newer, selected);
+    assert.equal(f.git('rev-parse', 'production'), newer);
+    assert.equal(f.ghCalls().length, head ? 1 : 0, 'deploy must not call GitHub');
     assert.equal(existsSync(f.sftp), true);
-    const args = JSON.parse(readFileSync(f.calls, 'utf8').split('\n')[0]);
-    assert.ok(args.includes('--jq'));
-    assert.equal(args[args.indexOf('--jq') + 1], '{sha: .sha}');
-
-    rmSync(f.sftp);
-    writeFileSync(path, JSON.stringify({ ...commit, sha: 'c'.repeat(40) }));
-    fails(f.run('deploy', overrides), /ref changed/);
-    assert.equal(existsSync(f.sftp), false, 'a moved ref must still fail before connecting');
   });
 }
-
-test('a newer tag during the build does not change the pinned tagged deployment', t => {
-  const f = fixture(t);
-  f.git('tag', 'v1.0.0');
-  const selected = f.run('select', { DEPLOY_HEAD: 'false' });
-  assert.equal(selected.status, 0, selected.stderr);
-  const outputs = Object.fromEntries(readFileSync(f.output, 'utf8').trim().split('\n').map(line => line.split('=')));
-  f.git('checkout', 'production');
-  f.git('commit', '--allow-empty', '-m', 'new release');
-  f.git('tag', 'v1.1.0');
-  const newer = f.git('rev-parse', 'HEAD');
-  f.git('checkout', '--detach', outputs.sha);
-  const result = f.run('deploy', { DEPLOY_HEAD: 'false', DEPLOY_SHA: outputs.sha, DEPLOY_TAG: outputs.tag,
-    MOCK_REMOTE_SHA: newer,
-    MOCK_REMOTE_REFS: JSON.stringify({ 'repos/example/site/commits/refs%2Ftags%2Fv1.0.0': f.sha }),
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const calls = readFileSync(f.calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(calls.length, 1);
-  assert.ok(calls[0].includes('repos/example/site/commits/refs%2Ftags%2Fv1.0.0'));
-});
 
 test('build directory validation rejects root, escapes, metadata, tools, empty output, and symlinks', t => {
   const f = fixture(t);
@@ -279,18 +230,16 @@ test('build directory validation rejects root, escapes, metadata, tools, empty o
   assert.equal(deploymentDirectory(f.workspace, 'dist'), join(f.workspace, 'dist'));
 });
 
-test('unsafe SFTP settings fail before connecting', t => {
+test('SFTP settings are quoted for lftp and the SSH command, including the port', t => {
   const f = fixture(t);
-  for (const overrides of [
-    { SFTP_HOST: '' }, { SFTP_HOST: 'host;command' }, { SFTP_PORT: '0' }, { SFTP_PORT: '65536' },
-    { SFTP_PORT: '22;command' }, { SFTP_USERNAME: '-option' }, { SFTP_USERNAME: 'user\ncommand' },
-    { REMOTE_PATH: '/' }, { REMOTE_PATH: '.' }, { REMOTE_PATH: '/srv/../' }, { REMOTE_PATH: '~' },
-    { REMOTE_PATH: '~user' }, { REMOTE_PATH: 'ftp://other-host/site' }, { REMOTE_PATH: 'sftp://other-host/site' },
-    { REMOTE_PATH: 'file:///tmp/site' }, { REMOTE_PATH: 'ftp:site' }, { REMOTE_PATH: 'site\ncommand' }, { SFTP_PASSWORD: '', SFTP_PRIVATE_KEY: '' }, { SFTP_KNOWN_HOSTS: '' },
-  ]) {
-    assert.notEqual(f.run('deploy', overrides).status, 0, JSON.stringify(overrides));
-  }
-  assert.equal(existsSync(f.sftp), false);
+  const result = f.run('deploy', { SFTP_PORT: '22"; !touch injected; "', SFTP_USERNAME: 'user "name"' });
+  assert.equal(result.status, 0, result.stderr);
+  const commands = JSON.parse(readFileSync(f.sftp, 'utf8')).commands;
+  assert.ok(commands.includes('--port "22\\"; !touch injected; \\""'));
+  assert.ok(commands.includes('--user "user \\"name\\""'));
+  assert.equal(existsSync(join(f.workspace, 'injected')), false);
+  fails(f.run('deploy', { SFTP_HOST: 'host\ncommand' }), /control characters/);
+  fails(f.run('deploy', { SFTP_PORT: '22\ncommand' }), /control characters/);
   assert.deepEqual(readdirSync(f.temporary), []);
 });
 
@@ -342,16 +291,13 @@ for (const head of [true, false]) {
       utimesSync(target, remoteTimestamp, remoteTimestamp);
       writeFileSync(join(f.workspace, 'dist', 'new.js'), 'new asset');
       writeFileSync(join(remote, 'old.js'), 'obsolete asset');
-      if (!head) {
-        f.git('tag', 'v1.0.0');
-        f.setCI([]);
-      }
+      f.selectFirst(head);
 
       // Speak the real SFTP protocol over pipes, ignoring lftp's SSH arguments.
       // This preserves SFTP mirror semantics without an SSH daemon or authentication fixture.
       const connect = join(f.root, 'bin', 'sftp-connect');
       writeFileSync(connect, '#!/bin/sh\nexec "$SFTP_SERVER_BINARY"\n', { mode: 0o755 });
-      const result = f.run('deploy', { DEPLOY_HEAD: String(head), DEPLOY_TAG: head ? '' : 'v1.0.0', REMOTE_PATH: remote,
+      const result = f.run('deploy', { REMOTE_PATH: remote,
         MOCK_REAL_LFTP: execFileSync('which', ['lftp'], { encoding: 'utf8' }).trim(),
         MOCK_SFTP_CONNECT: `'${connect}'`,
         SFTP_SERVER_BINARY: process.env.SFTP_SERVER_BINARY || '/usr/lib/openssh/sftp-server',
@@ -590,6 +536,10 @@ test('workflow uses read-only permissions, pinned tools, shared non-cancelling c
   assert.equal(step('Install dependencies').run, 'npm ci --include=dev');
   assert.equal(step('Build').run, '${{ inputs.build-command }}');
   const deployEnv = step('Deploy to SFTP').env;
+  for (const name of ['GH_TOKEN', 'DEPLOY_SHA', 'DEPLOY_TAG']) assert.ok(!(name in deployEnv), name);
+  assert.deepEqual(Object.keys(job.env), ['WORKFLOW_TOOLS']);
+  assert.deepEqual(Object.keys(step('Select deployment commit and verify CI').env).sort(),
+    ['CI_WORKFLOW', 'DEFAULT_BRANCH', 'DEPLOY_HEAD', 'GH_TOKEN']);
   assert.equal(deployEnv.DEPLOY_NODE, '${{ steps.source.outputs.node }}');
   for (const name of ['SFTP_HOST', 'SFTP_USERNAME', 'SFTP_KNOWN_HOSTS']) {
     assert.equal(deployEnv[name], `\${{ vars.${name} }}`);
@@ -611,15 +561,17 @@ test('workflow uses read-only permissions, pinned tools, shared non-cancelling c
   assert.ok(!JSON.stringify(workflow).includes('contents: write'));
 });
 
-test('invocation guard accepts only schedule/dispatch on the default branch with a build command', () => {
+test('invocation guard accepts only schedule/dispatch on the default branch', () => {
   const script = workflow.jobs.deploy.steps[0].run;
   const env = { ...process.env, DEFAULT_BRANCH: 'production', GITHUB_REF: 'refs/heads/production',
-    GITHUB_EVENT_NAME: 'schedule', BUILD_COMMAND: 'npm run build' };
+    GITHUB_EVENT_NAME: 'schedule' };
   for (const event of ['schedule', 'workflow_dispatch']) {
     assert.equal(spawnSync('bash', ['-c', script], { env: { ...env, GITHUB_EVENT_NAME: event } }).status, 0);
   }
-  for (const overrides of [{ GITHUB_EVENT_NAME: 'push' }, { GITHUB_REF: 'refs/heads/main' },
-    { DEFAULT_BRANCH: '' }, { BUILD_COMMAND: '' }, { BUILD_COMMAND: ' \n\t' }]) {
+  for (const overrides of [
+    ...['push', 'pull_request', 'pull_request_target', 'release'].map(GITHUB_EVENT_NAME => ({ GITHUB_EVENT_NAME })),
+    { GITHUB_REF: 'refs/heads/main' }, { DEFAULT_BRANCH: '' },
+  ]) {
     assert.notEqual(spawnSync('bash', ['-c', script], { env: { ...env, ...overrides } }).status, 0);
   }
 });

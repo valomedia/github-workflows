@@ -20,7 +20,7 @@ on:
         # renovate: datasource=node-version depName=node versioning=node
         default: '26'
       build-command:
-        description: Command that creates the deployable directory. Must not be empty.
+        description: Command that creates the deployable directory.
         required: false
         type: string
         default: npm run build
@@ -60,22 +60,15 @@ jobs:
         shell: bash
     env:
       WORKFLOW_TOOLS: ${{ github.workspace }}/.sftp-deploy-tools
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      CI_WORKFLOW: ${{ inputs.ci-workflow }}
-      DEPLOY_HEAD: ${{ inputs.deploy-head }}
 
     steps:
       - name: Validate deployment invocation
         env:
-          BUILD_COMMAND: ${{ inputs.build-command }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if [[ -z "$DEFAULT_BRANCH" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" || ( "$GITHUB_EVENT_NAME" != schedule && "$GITHUB_EVENT_NAME" != workflow_dispatch ) ]]; then
             echo '::error::Call this workflow from schedule or workflow_dispatch on the default branch.'
-            exit 1
-          fi
-          if [[ -z "${BUILD_COMMAND//[[:space:]]/}" ]]; then
-            echo '::error::build-command must not be empty.'
             exit 1
           fi
 
@@ -103,6 +96,9 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEPLOY_HEAD: ${{ inputs.deploy-head }}
+          CI_WORKFLOW: ${{ inputs.ci-workflow }}
         run: node "$WORKFLOW_TOOLS/actions/sftp-deploy/deploy.mts" select
 
       - name: Set up build Node.js
@@ -124,9 +120,6 @@ jobs:
 
       - name: Deploy to SFTP
         env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_SHA: ${{ steps.source.outputs.sha }}
-          DEPLOY_TAG: ${{ steps.source.outputs.tag }}
           DEPLOY_NODE: ${{ steps.source.outputs.node }}
           LOCAL_PATH: ${{ inputs.dist-path }}
           SFTP_HOST: ${{ vars.SFTP_HOST }}
