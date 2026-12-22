@@ -14,4 +14,6 @@
 
 ## Testing
 
-- `npm run test` - run normal test suite.
+- `npm run test` - run the Node and Python suites through `scripts/test.sh`.
+  Local tests require `zip`, `unzip`, `lftp`, and OpenSSH's `sftp-server`.
+  Set `SFTP_SERVER_BINARY` if the server is not at `/usr/lib/openssh/sftp-server`.
