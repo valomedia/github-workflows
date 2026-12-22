@@ -29,50 +29,18 @@ on:
         required: false
         type: string
         default: dist
-      sftp-host:
-        description: SFTP host. Defaults to the SFTP_HOST secret when omitted.
-        required: false
-        type: string
-        default: ''
-      sftp-port:
-        description: SFTP port.
-        required: false
-        type: string
-        default: '22'
-      sftp-username:
-        description: SFTP username. Defaults to the SFTP_USERNAME secret when omitted.
-        required: false
-        type: string
-        default: ''
-      sftp-remote-path:
-        description: Dedicated remote directory to mirror, deleting obsolete files. Defaults to SFTP_REMOTE_PATH.
-        required: false
-        type: string
-        default: ''
       concurrency-group:
         description: Override only for independent destinations. Calls deploying to the same destination must share a group.
         required: false
         type: string
         default: ''
     secrets:
-      SFTP_HOST:
-        description: SFTP host when not passed as an input.
-        required: false
-      SFTP_USERNAME:
-        description: SFTP username when not passed as an input.
-        required: false
       SFTP_PASSWORD:
         description: SFTP password. Not required when SFTP_PRIVATE_KEY is provided.
         required: false
       SFTP_PRIVATE_KEY:
         description: Unencrypted SFTP private key. Not required when SFTP_PASSWORD is provided.
         required: false
-      SFTP_REMOTE_PATH:
-        description: Dedicated remote directory when not passed as an input.
-        required: false
-      SFTP_KNOWN_HOSTS:
-        description: Trusted OpenSSH known_hosts entries for this host and port, verified out of band.
-        required: true
 
 permissions:
   actions: read
@@ -161,12 +129,12 @@ jobs:
           DEPLOY_TAG: ${{ steps.source.outputs.tag }}
           DEPLOY_NODE: ${{ steps.source.outputs.node }}
           LOCAL_PATH: ${{ inputs.dist-path }}
-          SFTP_HOST: ${{ inputs.sftp-host || secrets.SFTP_HOST }}
-          SFTP_PORT: ${{ inputs.sftp-port }}
-          SFTP_USERNAME: ${{ inputs.sftp-username || secrets.SFTP_USERNAME }}
+          SFTP_HOST: ${{ vars.SFTP_HOST }}
+          SFTP_PORT: ${{ vars.SFTP_PORT || '22' }}
+          SFTP_USERNAME: ${{ vars.SFTP_USERNAME }}
           SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }}
           SFTP_PRIVATE_KEY: ${{ secrets.SFTP_PRIVATE_KEY }}
-          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
-          REMOTE_PATH: ${{ inputs.sftp-remote-path || secrets.SFTP_REMOTE_PATH }}
+          SFTP_KNOWN_HOSTS: ${{ vars.SFTP_KNOWN_HOSTS }}
+          REMOTE_PATH: ${{ vars.SFTP_REMOTE_PATH }}
         # Keep the helper runtime independent of the caller's build Node.js version.
         run: '"$DEPLOY_NODE" "$WORKFLOW_TOOLS/actions/sftp-deploy/deploy.mts" deploy'

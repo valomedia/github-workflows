@@ -571,7 +571,8 @@ test('lftp quoting rejects control characters and escapes its own metacharacters
 test('workflow uses read-only permissions, pinned tools, shared non-cancelling concurrency, and step-scoped secrets', () => {
   assert.deepEqual(workflow.permissions, { actions: 'read', contents: 'read' });
   assert.equal(workflow.on.workflow_call.inputs['deploy-head'].default, false);
-  assert.equal(workflow.on.workflow_call.secrets.SFTP_KNOWN_HOSTS.required, true);
+  assert.deepEqual(Object.keys(workflow.on.workflow_call.secrets).sort(), ['SFTP_PASSWORD', 'SFTP_PRIVATE_KEY']);
+  assert.ok(!Object.keys(workflow.on.workflow_call.inputs).some(name => name.startsWith('sftp-')));
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
   assert.equal(workflow.concurrency.group, "${{ inputs.concurrency-group || 'sftp-deploy' }}");
   const job = workflow.jobs.deploy;
@@ -588,7 +589,16 @@ test('workflow uses read-only permissions, pinned tools, shared non-cancelling c
   assert.equal(step('Check out default branch').with['persist-credentials'], false);
   assert.equal(step('Install dependencies').run, 'npm ci --include=dev');
   assert.equal(step('Build').run, '${{ inputs.build-command }}');
-  assert.equal(step('Deploy to SFTP').env.DEPLOY_NODE, '${{ steps.source.outputs.node }}');
+  const deployEnv = step('Deploy to SFTP').env;
+  assert.equal(deployEnv.DEPLOY_NODE, '${{ steps.source.outputs.node }}');
+  for (const name of ['SFTP_HOST', 'SFTP_USERNAME', 'SFTP_KNOWN_HOSTS']) {
+    assert.equal(deployEnv[name], `\${{ vars.${name} }}`);
+  }
+  assert.equal(deployEnv.SFTP_PORT, "${{ vars.SFTP_PORT || '22' }}");
+  assert.equal(deployEnv.REMOTE_PATH, '${{ vars.SFTP_REMOTE_PATH }}');
+  for (const name of ['SFTP_PASSWORD', 'SFTP_PRIVATE_KEY']) {
+    assert.equal(deployEnv[name], `\${{ secrets.${name} }}`);
+  }
   assert.match(step('Set up deployment Node.js').with['node-version'], /^\d+$/);
   assert.ok(steps.indexOf(step('Set up deployment Node.js')) < steps.indexOf(step('Select deployment commit and verify CI')));
   assert.ok(steps.indexOf(step('Select deployment commit and verify CI')) < steps.indexOf(step('Install dependencies')));

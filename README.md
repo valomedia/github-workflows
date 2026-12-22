@@ -179,22 +179,28 @@ A tagged deployment remains pinned if a newer release appears during its build.
 | `node-version` | Node.js used for the build | Newest Node LTS |
 | `build-command` | Produces the deployable directory; must not be empty | `npm run build` |
 | `dist-path` | Build output directory inside the caller's repository | `dist` |
-| `sftp-host` | Server hostname, IPv4 address, or bracketed IPv6 address | `SFTP_HOST` secret |
-| `sftp-port` | Server port | `22` |
-| `sftp-username` | Server username | `SFTP_USERNAME` secret |
-| `sftp-remote-path` | Dedicated remote directory to mirror | `SFTP_REMOTE_PATH` secret |
 | `concurrency-group` | Override only for independent deployment destinations | `sftp-deploy` |
 
-Pass these secrets explicitly or with `secrets: inherit`:
+Configure these Actions variables in the calling repository
+(or as organization variables accessible to it):
 
-- `SFTP_KNOWN_HOSTS` **(required)**: trusted OpenSSH `known_hosts` entries,
-  verified with the server administrator or another trusted channel.
-  Nonstandard ports use `[hostname]:port` entries.
-  Do not trust an unverified `ssh-keyscan` result obtained during deployment.
-- `SFTP_PASSWORD` or `SFTP_PRIVATE_KEY`: at least one is required.
-  Private keys must be unencrypted; key passphrases are not supported.
-- `SFTP_HOST`, `SFTP_USERNAME`, and `SFTP_REMOTE_PATH`:
-  used when the corresponding input is omitted.
+| Variable | What it does | Default |
+| --- | --- | --- |
+| `SFTP_HOST` | Server hostname, IPv4 address, or bracketed IPv6 address | Required |
+| `SFTP_PORT` | Server port | `22` |
+| `SFTP_USERNAME` | Server username | Required |
+| `SFTP_REMOTE_PATH` | Dedicated remote directory to mirror | Required |
+| `SFTP_KNOWN_HOSTS` | Trusted OpenSSH `known_hosts` entries for the server | Required |
+
+Verify `SFTP_KNOWN_HOSTS` with the server administrator or another trusted channel.
+Nonstandard ports use `[hostname]:port` entries.
+Do not trust an unverified `ssh-keyscan` result obtained during deployment.
+The reusable workflow reads these variables directly;
+do not pass them as inputs or secrets.
+
+Pass `SFTP_PASSWORD` or `SFTP_PRIVATE_KEY` explicitly or with `secrets: inherit`;
+at least one is required.
+Private keys must be unencrypted; key passphrases are not supported.
 
 SFTP credentials are supplied only to the deployment step.
 Host-key checking is strict, and temporary keys are removed after success or failure.
@@ -251,11 +257,7 @@ jobs:
       ci-workflow: ci.yml
       dist-path: dist
     secrets:
-      SFTP_HOST: ${{ secrets.SFTP_HOST }}
-      SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
       SFTP_PRIVATE_KEY: ${{ secrets.SFTP_PRIVATE_KEY }}
-      SFTP_REMOTE_PATH: ${{ secrets.SFTP_REMOTE_PATH }}
-      SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
 ```
 
 Select the default branch in the dispatch dialog.
