@@ -2,7 +2,7 @@
   "name": "github-workflows",
   "private": true,
   "scripts": {
-    "test": "node --test actions/sematic-release/release.test.mts actions/ios-ci/workflow.test.mts && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s actions/ios-ci -p 'test_*.py'"
+    "test": "bash scripts/test.sh"
   },
   "devDependencies": {
     "conventional-changelog-conventionalcommits": "^10.0.0",
