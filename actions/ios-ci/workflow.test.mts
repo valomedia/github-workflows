@@ -10,10 +10,11 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -191,6 +192,89 @@ test('test failure never suppresses result upload or enabled screenshots', () =>
   assert.equal(condition(step(job, 'Export instrumented test screenshots').if!, {
     inputs: { 'instrumented-test-screenshots': false },
   }), false);
+});
+
+test('screenshots are exported, then named or postprocessed, then uploaded', () => {
+  const job = 'instrumented-tests';
+  const names = (workflow.jobs[job].steps as Step[]).map((value) => value.name);
+  const order = ['Prepare instrumented test results', 'Export instrumented test screenshots',
+    'Name instrumented test screenshots', 'Postprocess instrumented test screenshots',
+    'Upload instrumented test screenshots', 'Upload instrumented test results'];
+  assert.deepEqual(names.filter((name) => order.includes(name)), order);
+
+  const naming = step(job, 'Name instrumented test screenshots');
+  const post = step(job, 'Postprocess instrumented test screenshots');
+  assert.equal(step(job, 'Export instrumented test screenshots').id, 'screenshots');
+  assert.equal(workflow.env.IOS_CI_TOOLS, '${{ github.workspace }}/.ios-ci-tools/actions/ios-ci');
+  assert.equal(naming.run, 'python3 "$IOS_CI_TOOLS/attachments.py"');
+  assert.match(naming.if!, /always\(\)/);
+  assert.equal('continue-on-error' in naming, false);
+  for (const command of ['', './rename.sh']) {
+    for (const outcome of ['success', 'failure', 'cancelled', 'skipped']) {
+      const bindings = { inputs: { 'instrumented-test-screenshots': true, 'instrumented-test-screenshots-command': command },
+        steps: { screenshots: { outcome } } };
+      // A custom command replaces default naming, so it still sees UUID names and export.log.
+      assert.equal(condition(naming.if!, bindings), outcome === 'success' && command === '');
+      assert.equal(condition(post.if!, bindings), outcome === 'success' && command !== '');
+    }
+  }
+  // Disabled screenshots skip the export, which skips naming and postprocessing too.
+  const disabled = { inputs: { 'instrumented-test-screenshots': false, 'instrumented-test-screenshots-command': '' } };
+  assert.equal(condition(step(job, 'Export instrumented test screenshots').if!, disabled), false);
+  assert.equal(condition(naming.if!, { ...disabled, steps: { screenshots: { outcome: 'skipped' } } }), false);
+  assert.equal(condition(step(job, 'Upload instrumented test screenshots').if!, disabled), false);
+
+  const screenshots = step(job, 'Prepare instrumented test results').env!.IOS_CI_SCREENSHOTS_PATH;
+  assert.equal(step(job, 'Upload instrumented test screenshots').with?.path, `${screenshots}/**/*.png`);
+  assert.equal(step(job, 'Upload instrumented test results').with?.path, '${{ runner.temp }}/ios-ci-tests');
+});
+
+test('default naming renames a realistic attachment export in place', (t) => {
+  const f = fixture(t);
+  const uuids = ['6F2B0C1E-3C4D-4E5F-8A9B-0C1D2E3F4A5B', 'A1B2C3D4-E5F6-4789-9ABC-DEF012345678',
+    '0F1E2D3C-4B5A-4968-8776-5A4B3C2D1E0F', '11111111-2222-4333-8444-555555555555'];
+  // Mirror xcresulttool: UUID-named files, a manifest, and one log line per attachment.
+  writeFileSync(join(f.root, 'bin', 'xcrun'), `#!/usr/bin/env bash
+set -euo pipefail
+printf "%s\\0" "$@" > "$ARGUMENTS_PATH"
+out=""
+while [ "$#" -gt 0 ]; do [ "$1" = --output-path ] && out="$2"; shift; done
+printf png > "$out/${uuids[0]}.png"
+printf png > "$out/${uuids[1]}.PNG"
+printf png > "$out/${uuids[2]}.png"
+printf log > "$out/${uuids[3]}.txt"
+printf '[]' > "$out/manifest.json"
+cat <<'LOG'
+Exporting attachments from result bundle...
+Test: LoginUITests/testLogin()
+  File: ${uuids[0]}.png, suggested name: "login-screen_1_${uuids[0]}.png"
+  File: ${uuids[1]}.PNG, suggested name: "Login Screen_2_${uuids[1]}.png"
+  File: ${uuids[3]}.txt, suggested name: "console_0_${uuids[3]}.txt"
+Test: SettingsUITests/testSettings()
+  File: ${uuids[2]}.png, suggested name: "Settings: Dark Mode_0_${uuids[2]}.png"
+LOG
+`);
+  const tools = { IOS_CI_TOOLS: fileURLToPath(new URL('.', import.meta.url)) };
+  const job = 'instrumented-tests';
+  mkdirSync(f.resultBundle);
+  assert.equal(f.run(step(job, 'Export instrumented test screenshots')).status, 0);
+  const log = readFileSync(join(f.screenshots, 'export.log'), 'utf8');
+  const named = f.run(step(job, 'Name instrumented test screenshots'), tools);
+  assert.equal(named.status, 0, named.stderr);
+  assert.match(named.stdout, /Renamed 3 PNG attachment\(s\)\./);
+  assert.deepEqual(readdirSync(f.screenshots).sort(), [
+    `${uuids[3]}.txt`, 'export.log', 'login-screen-2.png', 'login-screen.png', 'manifest.json', 'settings-dark-mode.png',
+  ].sort());
+  assert.equal(readFileSync(join(f.screenshots, 'export.log'), 'utf8'), log);
+
+  // A PNG missing from the log fails with a diagnostic and renames nothing.
+  rmSync(f.screenshots, { recursive: true });
+  assert.equal(f.run(step(job, 'Export instrumented test screenshots')).status, 0);
+  writeFileSync(join(f.screenshots, 'unlisted.png'), 'png');
+  const failed = f.run(step(job, 'Name instrumented test screenshots'), tools);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /^::error::PNG attachments not listed in export\.log: 'unlisted\.png'\.$/m);
+  assert.ok(existsSync(join(f.screenshots, `${uuids[0]}.png`)));
 });
 
 test('signing requires opt-in, a permitted event, and a non-Dependabot actor', () => {
