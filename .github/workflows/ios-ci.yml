@@ -80,12 +80,17 @@ on:
         description: >-
           Export xcresult attachments after instrumented tests and require at least one PNG screenshot,
           even when tests fail.
+          PNGs are renamed from their suggested attachment names, such as login-screen.png,
+          unless instrumented-test-screenshots-command is set.
           Requires instrumented-test-command or instrumented-test-only-testing to enable the job.
         required: false
         type: boolean
         default: false
       instrumented-test-screenshots-command:
-        description: Optional postprocessing command after attachment export, such as renaming screenshots in IOS_CI_SCREENSHOTS_PATH. Requires instrumented-test-screenshots.
+        description: >-
+          Optional postprocessing command after attachment export, run instead of the default PNG renaming.
+          It sees the raw exported filenames and export.log in IOS_CI_SCREENSHOTS_PATH.
+          Requires instrumented-test-screenshots.
         required: false
         type: string
         default: ''
@@ -402,6 +407,10 @@ jobs:
             --path "$IOS_CI_RESULT_BUNDLE_PATH" \
             --output-path "$IOS_CI_SCREENSHOTS_PATH" \
             | tee "$IOS_CI_SCREENSHOTS_PATH/export.log"
+
+      - name: Name instrumented test screenshots
+        if: ${{ always() && steps.screenshots.outcome == 'success' && inputs.instrumented-test-screenshots-command == '' }}
+        run: python3 "$IOS_CI_TOOLS/attachments.py"
 
       - name: Postprocess instrumented test screenshots
         if: ${{ always() && steps.screenshots.outcome == 'success' && inputs.instrumented-test-screenshots-command != '' }}

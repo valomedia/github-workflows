@@ -322,8 +322,8 @@ Keep `.ios-ci-tools` reserved for the workflow's helpers.
 | `instrumented-test-only-testing` | `-only-testing` target for that default | The whole scheme |
 | `instrumented-test-skip-testing` | Newline-separated `-skip-testing` identifiers for the default command | No exclusions |
 | `instrumented-test-artifact-name` | Results artifact uploaded even after test failure | `instrumented-test-results` |
-| `instrumented-test-screenshots` | Export PNG screenshots from enabled instrumented tests | `false` |
-| `instrumented-test-screenshots-command` | Optional postprocessing after screenshot export | No postprocessing |
+| `instrumented-test-screenshots` | Export PNG screenshots from enabled instrumented tests, named after their attachments | `false` |
+| `instrumented-test-screenshots-command` | Postprocessing after screenshot export, run instead of default naming on the raw export | Default naming |
 | `instrumented-test-screenshots-artifact-name` | Name for the PNG screenshot upload | `instrumented-test-screenshots` |
 | `signing-enabled` | Add a signed ad-hoc IPA archive, export, and upload to `build` | `false` |
 | `signing-prepare-command` | Configure app-target signing using the exported signing values | No configuration hook |
@@ -341,8 +341,34 @@ Set `instrumented-test-screenshots: true` to export and upload PNG attachments.
 This does not enable the instrumented job by itself:
 set `instrumented-test-command` or `instrumented-test-only-testing` too.
 Missing results, export errors, or missing PNGs fail screenshot collection.
-The optional postprocessing command uses `IOS_CI_SCREENSHOTS_PATH`.
 Use unique artifact names for multiple calls in one run.
+
+Exported PNGs are renamed in place from the suggested names in `xcresulttool`'s `export.log`,
+so `File: <UUID>.png, suggested name: "login-screen_1_<UUID>.png"` becomes `login-screen.png`.
+The generated `_<number>_<UUID>` or `_<UUID>` suffix is dropped,
+and names are lowercased, with each run of characters other than letters, marks, and digits becoming one hyphen:
+`Settings: Dark Mode` becomes `settings-dark-mode.png`; slugs such as `login-screen` stay as they are.
+Names are limited to 120 bytes before the suffix and extension; an empty name becomes `attachment.png`.
+Give attachments distinct names, for example with `XCTAttachment.name`.
+
+Repeated names are numbered in export log order: `login-screen.png`, `login-screen-2.png`, and so on.
+Numbering also skips every name already in that directory,
+comparing case-insensitively as macOS does, so nothing is ever overwritten.
+Nested exported paths are renamed within their own directory.
+Other attachments, `manifest.json`, and `export.log` keep their original names and contents,
+so they still refer to the generated filenames;
+the naming step's log lists each original and new PNG name.
+
+Naming fails without renaming anything if `export.log` is missing or unreadable,
+a line containing `suggested name:` cannot be parsed, a listed PNG is missing or listed twice,
+a PNG is not listed, a listed PNG path leaves the export directory,
+or the export directory contains a symlinked PNG or directory or a PNG that is not a regular file.
+An export without PNGs is left to the upload to report.
+
+Set `instrumented-test-screenshots-command` to replace the default naming.
+It runs in the same place and sees the raw export in `IOS_CI_SCREENSHOTS_PATH`,
+with generated filenames and `export.log`.
+Only `**/*.png` files in that directory are uploaded as screenshots.
 
 ### Optional ad-hoc signing
 
